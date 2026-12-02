@@ -8,7 +8,7 @@ Keep workflow-state colors consistent across application views so users can reco
 
 ### Requirement: Shared state color meanings
 
-Workflow state indicators SHALL use red for Needs changes, purple for Ready to merge, green for Approved, indigo for In review, amber for Iterating, and gray for In progress. Pass-around and in-person review SHALL share indigo. This mapping SHALL apply to tab segments, state badges, state borders, compact ledger indicators, and colored tray action categories.
+Workflow state indicators SHALL use red for Needs changes, purple for Ready to merge, green for Approved, indigo for In review, amber for Iterating, and gray for In progress. This mapping SHALL apply to tab segments, state badges, state borders, compact ledger indicators, and colored tray action categories. Pass-around and in-person review SHALL use blue for their card and compact ledger side borders.
 
 #### Scenario: Ready to merge throughout the application
 
@@ -18,7 +18,7 @@ Workflow state indicators SHALL use red for Needs changes, purple for Ready to m
 #### Scenario: Review colors agree
 
 - **WHEN** pass-around review, in-person review, or the tray Needs Review action is represented by a workflow color
-- **THEN** it uses indigo
+- **THEN** its card or ledger side border uses blue, and its other indicators use indigo
 
 #### Scenario: Draft stages are distinguishable
 
@@ -27,7 +27,7 @@ Workflow state indicators SHALL use red for Needs changes, purple for Ready to m
 
 ### Requirement: Theme and surface appropriate variants
 
-State colors SHALL remain readable in light and dark modes and preserve their color-family meaning across filled pills, text, and borders. The six adjacent My Changes segments SHALL remain distinguishable. Solid tray pills SHALL retain readable digits on their existing solid surfaces.
+State colors SHALL remain readable in light and dark modes and keep their assigned colors across themes. The six adjacent My Changes segments SHALL remain distinguishable. Solid tray pills SHALL retain readable digits on their existing solid surfaces.
 
 #### Scenario: Theme switch
 
