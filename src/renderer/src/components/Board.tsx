@@ -296,7 +296,7 @@ function FilterSummary(props: { filter: ViewFilter; sort: SortId; shown: number;
         Showing <b>{props.shown}</b> of {props.total}
       </span>
       {search && (
-        <span className="chip filt" title="Subject contains this text">
+        <span className="chip filt" title="Title or ID matches this search">
           “{search}”
           <button className="chip-x" aria-label="Clear the search" onClick={() => onFilter({ ...f, search: '' })}>
             ×

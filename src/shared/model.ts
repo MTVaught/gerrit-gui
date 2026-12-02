@@ -1366,7 +1366,8 @@ export const AUTHOR_SCOPES: { id: AuthorScope; label: string; title: string }[] 
 /**
  * What the View menu narrows the rows to. Authors and scopes are one
  * condition: a change passes if its owner is a picked account or falls in a
- * picked scope. The search matches the subject, or the change number exactly.
+ * picked scope. Search matches the subject, an exact Gerrit number (with an
+ * optional #), a Change-Id prefix, or an exact Gerrit compound ID.
  * Rows are filtered inside each section, so the sections and their order stay.
  */
 export interface ViewFilter {
@@ -1390,7 +1391,10 @@ function inScope(v: ChangeView, scope: AuthorScope): boolean {
 
 export function matchesFilter(v: ChangeView, f: ViewFilter): boolean {
   const q = f.search.trim().toLowerCase()
-  if (q && !v.change.subject.toLowerCase().includes(q) && String(v.change._number) !== q) return false
+  if (q && !v.change.subject.toLowerCase().includes(q)
+    && String(v.change._number) !== q.replace(/^#/, '')
+    && !v.change.change_id?.toLowerCase().startsWith(q)
+    && v.change.id.toLowerCase() !== q) return false
   if (f.authors.length === 0 && f.scopes.length === 0) return true
   const owner = v.change.owner._account_id
   return f.authors.some((a) => a._account_id === owner) || f.scopes.some((s) => inScope(v, s))

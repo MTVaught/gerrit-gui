@@ -870,9 +870,29 @@ test('filterViews: the search matches the subject without regard to case, or the
   assert.deepEqual(nums({ search: 'TRAY' }), [12])
   assert.deepEqual(nums({ search: ' ca ' }), [120])
   assert.deepEqual(nums({ search: '12' }), [12])
+  assert.deepEqual(nums({ search: ' #12 ' }), [12])
   assert.deepEqual(nums({ search: 'nothing' }), [])
   // No filter returns the same list, not a copy.
   assert.equal(filterViews(views, NONE), views)
+})
+
+test('filterViews: full and abbreviated Change-Ids match all branches without regard to case', () => {
+  const id = 'Iabcdef0123456789abcdef0123456789abcdef0123'
+  const views = [
+    change({ number: 12, changeId: id }),
+    change({ number: 13, changeId: id, branch: 'release', owner: bob }),
+    change({ number: 14, changeId: 'I0123456789abcdef0123456789abcdef0123456789' }),
+    change({ number: 15 }), // Older responses can omit change_id.
+  ].map((c) => classify(c, alice._account_id))
+  views[0]!.change.id = `demo~master~${id}`
+  const nums = (search: string, authors: AccountInfo[] = []) => filterViews(views, { ...NONE, search, authors }).map(v => v.change._number)
+  assert.deepEqual(nums(` ${id.toUpperCase()} `), [12, 13])
+  assert.deepEqual(nums('iAbCdEf0'), [12, 13])
+  assert.deepEqual(nums('Iabcdef0', [bob]), [13])
+  assert.deepEqual(nums('Iabcdef9'), [])
+  assert.deepEqual(nums('abcdef0'), [], 'Change-Id prefixes start with I')
+  assert.deepEqual(nums(`demo~master~${id}`), [12], 'compound IDs identify one branch')
+  assert.deepEqual(nums('demo~15'), [15], 'Gerrit IDs also work without change_id')
 })
 
 test('filterViews: picked authors and scopes are one condition; the search is another', () => {

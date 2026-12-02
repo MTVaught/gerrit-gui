@@ -25,7 +25,7 @@ export function activeViewCount(filter: ViewFilter, sort: SortId): number {
 const QUICK_PICKS = 5
 
 /**
- * The View button in the top bar and its panel: a search over the subjects,
+ * The View button in the top bar and its panel: a search over titles and IDs,
  * an author filter, and the sort order. The author field suggests the owners
  * of the changes on the current tab first, with their counts, then any Gerrit
  * account, so it works the same on a project with ten users or ten thousand.
@@ -158,8 +158,8 @@ export function ViewMenu(props: {
             ref={searchRef}
             type="search"
             autoFocus
-            placeholder="Search titles"
-            aria-label="Search titles"
+            placeholder="Search titles, Gerrit IDs or Change-Ids"
+            aria-label="Search titles, Gerrit IDs or Change-Ids"
             value={filter.search}
             onChange={(e) => onFilter({ ...filter, search: e.target.value })}
             onKeyDown={(e) => {
