@@ -39,7 +39,9 @@ jobs:
             platform: mac
           - os: windows-latest
             platform: win
-    runs-on: ${{ matrix.os }}
+    # Use the macOS 15 ARM64 image for unsigned CI.
+    # Keep the matrix value for the existing required check and artifact names.
+    runs-on: ${{ !inputs.sign && matrix.platform == 'mac' && 'macos-15' || matrix.os }}
     # Git Bash on Windows too. PowerShell splits an argument such as
     # -c.extraMetadata.version=1.2.3 at the dot, which broke the Package step.
     defaults:
