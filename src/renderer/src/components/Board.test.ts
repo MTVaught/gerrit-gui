@@ -8,7 +8,7 @@ import { classifyAll, sequenceCards, DEFAULT_SORT, EMPTY_FILTER, NO_TEAMS } from
 import type { ChangeInfo, TabId } from '../../../shared/types.ts'
 
 // Render the real board in both layouts, including its family and sequence components.
-test('Board keeps all three family branches inside their sequence step', async () => {
+test('Board renders sequence families and review gaps in both layouts', async () => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url))
   const browser = globalThis as unknown as { window?: unknown }
   const previousWindow = browser.window
@@ -42,8 +42,8 @@ test('Board keeps all three family branches inside their sequence step', async (
         for (const number of [102, 103, 104]) assert.equal(html.split(`#${number}`).length - 1 > 0, true)
       }
     }
-    const render = (input: ChangeInfo[], compact: boolean, search = '') => renderToStaticMarkup(createElement(Board, {
-      tab: 'reviewing', views: classifyAll(input, reviewer._account_id), self: reviewer, compact,
+    const render = (input: ChangeInfo[], compact: boolean, search = '', tab: TabId = 'reviewing') => renderToStaticMarkup(createElement(Board, {
+      tab, views: classifyAll(input, reviewer._account_id), self: reviewer, compact,
       loading: false, sort: DEFAULT_SORT, filter: { ...EMPTY_FILTER, search },
       setup: NO_TEAMS, teamPick: undefined, onAct: async () => {}, onFilter: () => {}, onGoTo: () => {},
     }))
@@ -72,6 +72,10 @@ test('Board keeps all three family branches inside their sequence step', async (
       assert.match(pendingHtml, /#103(?:<\/b> is next for you| next)/)
       const familyHeader = pendingHtml.match(compact ? /<tr class="fh sequence-family-head">.*?<\/tr>/ : /<div class="sequence-family-head">.*?<\/div>/)![0]
       assert.doesNotMatch(familyHeader, /step done/)
+      const pendingBranch = render(pending, compact, '', 'needs-my-review')
+      assert.match(pendingBranch, /Show 1 context change · step 1/)
+      assert.doesNotMatch(pendingBranch, /data-change-number="101"/)
+      assert.match(pendingBranch, /data-change-number="103"/)
       const filtered = structuredClone(overlapping)
       filtered.find((c) => c._number === 103)!.subject = 'Release-specific settings follow-up'
       const filteredHtml = render(filtered, compact, 'Release-specific')
@@ -80,6 +84,42 @@ test('Board keeps all three family branches inside their sequence step', async (
       assert.match(filteredHtml, /Showing.*?<b>1<\/b> of 2/)
       for (const number of [101, 102, 103, 104]) assert.equal(filteredHtml.split(`data-change-number="${number}"`).length - 1, 1)
       assert.doesNotMatch(filteredHtml, /data-change-number="201"/)
+    }
+    const spread = Array.from({ length: 12 }, (_, i) => {
+      const number = 501 + i
+      const pending = [2, 6, 10].includes(i)
+      const step = change(number, 'main', `Ispread${i}`, i === 0 ? 'tip' : `sha${number - 1}`, !pending)
+      step.hashtags!.push('sequence')
+      return step
+    })
+    spread[6]!.custom_keyed_values!['in-person-review-ps'] = '1'
+    const completed = structuredClone(spread)
+    completed[6]!.labels!['Code-Review']!.all![0]!.value = 1
+    const numbers = (html: string) => [...html.matchAll(/data-change-number="(\d+)"/g)].map(match => Number(match[1]))
+    for (const compact of [false, true]) {
+      const needsReview = (input: ChangeInfo[]) => render(input, compact, '', 'needs-my-review')
+      const initial = needsReview(spread)
+      const rows = [...initial.matchAll(/data-change-number="(\d+)"|Show (\d+ context changes? · steps? [\d–]+)/g)]
+      assert.deepEqual(rows.map(([, number, gap]) => number ?? gap), [
+        '2 context changes · steps 1–2',
+        '503',
+        '3 context changes · steps 4–6',
+        '507',
+        '3 context changes · steps 8–10',
+        '511',
+        '1 context change · step 12',
+      ])
+      assert.equal([...initial.matchAll(/class="btn subtle sequence-gap-toggle" aria-expanded="false"/g)].length, 4)
+      const afterReview = needsReview(completed)
+      assert.deepEqual(numbers(afterReview), [503, 511])
+      assert.match(afterReview, /Show 7 context changes · steps 4–10/)
+      const onePending = structuredClone(completed)
+      onePending[2]!.labels!['Code-Review']!.all![0]!.value = 1
+      assert.deepEqual(numbers(needsReview(onePending)), [511])
+      assert.match(needsReview(onePending), /Show 10 context changes · steps 1–10/)
+      const reviewing = render(spread, compact)
+      assert.deepEqual(numbers(reviewing), spread.map(step => step._number))
+      assert.doesNotMatch(reviewing, /sequence-gap-toggle/)
     }
     const fullyOverlapping = structuredClone(overlapping)
     fullyOverlapping[0]!.change_id = 'Ireleasebase'
