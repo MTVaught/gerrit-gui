@@ -66,6 +66,15 @@ app.whenReady().then(async () => {
   assert.deepEqual((await run('api.fixtureStats()')).openedChanges.at(-1), { id: 2481, project: 'telemetry', patchSet: 3 }, 'beta disabled opens Gerrit diff')
   assert.ok(await run(`!document.querySelector('.local-review[open]')`))
   assert.equal((await run('api.fixtureStats()')).ownerActions.length, 0, 'review navigation does not alter workflow state')
+  await openOwnerMenu()
+  win.setContentSize(1440, 240)
+  await until(`innerHeight === 240 && !document.querySelector('.c-actions [role="menu"]')`)
+  await openOwnerMenu()
+  assert.ok(await run(`(() => {
+    const menu = document.querySelector('.c-actions [role="menu"]')
+    const { top, bottom } = menu.getBoundingClientRect()
+    return top >= 0 && bottom <= innerHeight && menu.scrollHeight === menu.clientHeight
+  })()`), 'the owner menu fits in a short window with every choice visible')
   console.log(JSON.stringify({ dropdown: process.env.OWNED_REVIEW_STATE ?? 'withdraw', ownedReview: 'passed', latestAgainstBase: 'passed', titleOpensGerrit: 'passed', optOut: 'passed' }))
   clearTimeout(timeout); win.destroy(); app.quit()
 }).catch(error => { console.error(error); app.exit(1) })

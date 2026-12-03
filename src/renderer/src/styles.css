@@ -405,6 +405,14 @@ mark { background: var(--warn-bg); color: inherit; border-radius: 2px; padding: 
 .btn.split-main:hover:not(:disabled) + .btn.split-caret:not(.primary) { border-left: none; }
 .btn .arrow { font-size: 12px; opacity: 0.75; margin-left: 4px; }
 .menu { position: fixed; z-index: 30; width: 300px; padding: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px #0003; }
+.menu.split-menu {
+  top: 0;
+  left: 0;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
 .menu-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 6px 10px 6px 24px; border: none; border-radius: 5px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; position: relative; }
 .menu-item span { white-space: nowrap; }
