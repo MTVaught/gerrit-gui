@@ -1,10 +1,11 @@
 import { TooltipButton } from './Tooltip.tsx'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ChangeLink, ChangeView } from '../../../shared/types.ts'
 import { reviewLink } from '../../../shared/model.ts'
 import { api } from '../api.ts'
 import { useSettings } from '../settings-context.ts'
 import { useLocalReview } from '../review-context.tsx'
+import { SplitMenu } from './SplitMenu.tsx'
 
 /**
  * Open Gerrit or the local review editor. The main part opens the diff from the last
@@ -19,8 +20,8 @@ export function ReviewButton(props: { view: ChangeView }) {
   const openLocalReview = useLocalReview()
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
   const wrap = useRef<HTMLDivElement>(null)
+  const close = () => setOpen(false)
 
   const main = reviewLink(v)
   const last = v.lastReviewedPatchSet
@@ -60,37 +61,13 @@ export function ReviewButton(props: { view: ChangeView }) {
     })
   }
 
-  useEffect(() => {
-    if (!open) return
-    const close = (e: Event) => {
-      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
-      if (e.type === 'mousedown' && wrap.current?.contains(e.target as Node)) return
-      setOpen(false)
-    }
-    document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', close)
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('keydown', close)
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
-    }
-  }, [open])
-
   function toggle() {
-    if (!open && wrap.current) {
-      // Fixed position, so the menu escapes the list's overflow clipping.
-      const r = wrap.current.getBoundingClientRect()
-      setPos({ top: r.bottom + 4, right: document.documentElement.clientWidth - r.right })
-    }
     setCopied(false)
     setOpen((o) => !o)
   }
 
   function go(link: ChangeLink) {
-    setOpen(false)
+    close()
     if (settings?.localReview && link.patchSet !== undefined) openLocalReview(link, v.change.subject)
     else void api.openChange(link)
   }
@@ -99,7 +76,7 @@ export function ReviewButton(props: { view: ChangeView }) {
     const url = await api.changeUrl(main)
     await navigator.clipboard.writeText(url)
     setCopied(true)
-    setTimeout(() => setOpen(false), 600)
+    setTimeout(close, 600)
   }
 
   const primary = v.needsMyReview ? ' primary' : ''
@@ -121,8 +98,8 @@ export function ReviewButton(props: { view: ChangeView }) {
       >
         ▾
       </TooltipButton>
-      {open && pos && (
-        <div className="menu" role="menu" style={{ top: pos.top, right: pos.right }}>
+      {open && (
+        <SplitMenu anchor={wrap} onClose={close}>
           {options.map((o) => (
             <button key={o.label} role="menuitem" className={'menu-item' + (o.selected ? ' selected' : '')} onClick={() => go(o.link)}>
               <span>{o.label}</span>
@@ -137,7 +114,7 @@ export function ReviewButton(props: { view: ChangeView }) {
           <button role="menuitem" className="menu-item" onClick={() => void copy()}>
             <span>{copied ? 'Copied' : 'Copy diff link'}</span>
           </button>
-        </div>
+        </SplitMenu>
       )}
     </div>
   )

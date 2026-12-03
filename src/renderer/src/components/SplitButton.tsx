@@ -1,7 +1,8 @@
 import { TooltipButton } from './Tooltip.tsx'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { actionClass, type ActionSpec } from './actions.ts'
 import { OwnerReviewOptions } from './OwnerReviewOptions.tsx'
+import { SplitMenu } from './SplitMenu.tsx'
 
 /**
  * An owner's button with two parts: the main part runs the spec's default
@@ -15,36 +16,8 @@ export function SplitButton(props: { spec: ActionSpec; small?: boolean }) {
   const { spec } = props
   const items = spec.split ?? []
   const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
   const wrap = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const close = (e: Event) => {
-      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
-      if (e.type === 'mousedown' && wrap.current?.contains(e.target as Node)) return
-      setOpen(false)
-    }
-    document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', close)
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('keydown', close)
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
-    }
-  }, [open])
-
-  function toggle() {
-    if (!open && wrap.current) {
-      // Fixed position, so the menu escapes the list's overflow clipping.
-      const r = wrap.current.getBoundingClientRect()
-      setPos({ top: r.bottom + 4, right: document.documentElement.clientWidth - r.right })
-    }
-    setOpen((o) => !o)
-  }
+  const close = () => setOpen(false)
 
   const size = props.small ? 'sm' : ''
   return (
@@ -59,12 +32,12 @@ export function SplitButton(props: { spec: ActionSpec; small?: boolean }) {
         aria-label="Other choices"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={toggle}
+        onClick={() => setOpen((o) => !o)}
       >
         ▾
       </TooltipButton>
-      {open && pos && (
-        <div className={`menu${spec.reviewOptions?.length ? ' owner-review-menu' : ''}`} role="menu" style={{ top: pos.top, right: pos.right }}>
+      {open && (
+        <SplitMenu anchor={wrap} className={spec.reviewOptions?.length ? 'owner-review-menu' : ''} onClose={close}>
           {items.map((m) => (
             <button
               key={m.key}
@@ -73,7 +46,7 @@ export function SplitButton(props: { spec: ActionSpec; small?: boolean }) {
               title={m.title}
               disabled={spec.disabled}
               onClick={() => {
-                setOpen(false)
+                close()
                 m.run()
               }}
             >
@@ -81,8 +54,8 @@ export function SplitButton(props: { spec: ActionSpec; small?: boolean }) {
               {m.detail && <span className="muted">{m.detail}</span>}
             </button>
           ))}
-          <OwnerReviewOptions items={spec.reviewOptions} close={() => setOpen(false)} />
-        </div>
+          <OwnerReviewOptions items={spec.reviewOptions} close={close} />
+        </SplitMenu>
       )}
     </div>
   )
