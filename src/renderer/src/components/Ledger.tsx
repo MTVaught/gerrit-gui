@@ -9,6 +9,7 @@ import { useNames } from '../names.ts'
 import { Highlight } from './Highlight.tsx'
 import { ChainIcon, CheckIcon, ForkIcon } from './Icons.tsx'
 import { SequencePicker } from './SequencePicker.tsx'
+import { SequenceRows } from './SequenceRows.tsx'
 import { ReviewButton, previousVote } from './ReviewButton.tsx'
 import { useOwnerReviewOptions } from './OwnerReviewOptions.tsx'
 import { SplitButton } from './SplitButton.tsx'
@@ -30,6 +31,7 @@ import { commitMessage } from '../../../shared/trailers.ts'
  */
 export function Ledger(props: {
   sections: Section[]
+  collapseSequenceContext: boolean
   sort: SortId
   /** Search text from the View menu, marked in the subject. */
   search: string
@@ -68,7 +70,7 @@ export function Ledger(props: {
             return (
               <Fragment key={r.chain?.key ?? r.family?.key ?? r.view.change.id}>
                 {r.stub && <StubLine set={r.stub} lead={r.view} onAct={props.onAct} columns={columns} />}
-                {r.chain ? <ChainBox chain={r.chain} lead={r.view} all={r.related} {...line} /> : r.family ? <FamilyBox family={r.family} lead={r.view} {...line} /> : <LedgerRow view={r.view} {...line} />}
+                {r.chain ? <ChainBox chain={r.chain} lead={r.view} all={r.related} collapseContext={props.collapseSequenceContext} {...line} /> : r.family ? <FamilyBox family={r.family} lead={r.view} {...line} /> : <LedgerRow view={r.view} {...line} />}
               </Fragment>
             )
           })}
@@ -120,8 +122,8 @@ function FamilyBox(props: { family: ChangeFamily; lead: ChangeView } & LineProps
  * the branch, the members titled by their subject with a step in front,
  * base first. The owner's Edit button is on the header.
  */
-function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null } & LineProps) {
-  const { chain, lead, all, ...line } = props
+function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; collapseContext: boolean } & LineProps) {
+  const { chain, lead, all, collapseContext, ...line } = props
   const next = nextInChain(chain)
   const anchor = chain.members[0]!
   return (
@@ -155,7 +157,8 @@ function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | nul
           ))}
         </td>
       </tr>
-      {chain.members.map((v, i) => {
+      <SequenceRows chain={chain} collapseContext={collapseContext} columns={line.columns} renderStep={(i) => {
+        const v = chain.members[i]!
         const family = chain.families?.[i]
         const reference = chain.references?.[i]
         const status = chainStepStatus(chain, i, next)
@@ -166,7 +169,7 @@ function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | nul
         </Tooltip>
         const title = <Highlight text={v.change.subject} term={line.search} />
         if (family && family.members.length > 1) return (
-          <Fragment key={v.change.id}>
+          <>
             <tr className="fh sequence-family-head"><td colSpan={line.columns}>
               <span className="t">{step}{title}</span>
               <Tooltip text={`${family.members.length} related branches. Change-Id ${family.key}`} focusable><span className="n muted"><ForkIcon /> {family.members.length} branches
@@ -175,10 +178,10 @@ function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | nul
             {reference ? <tr className="mem"><td colSpan={line.columns}><SequenceFamilyReference reference={reference} /></td></tr> : family.members.map((member, j) => (
               <LedgerRow key={member.change.id} view={member} {...line} member={{ last: i === chain.members.length - 1 && j === family.members.length - 1 }} />
             ))}
-          </Fragment>
+          </>
         )
-        return <LedgerRow key={v.change.id} view={v} {...line} member={{ last: i === chain.members.length - 1, title, step }} />
-      })}
+        return <LedgerRow view={v} {...line} member={{ last: i === chain.members.length - 1, title, step }} />
+      }} />
       <tr className="fsp">
         <td colSpan={line.columns} />
       </tr>

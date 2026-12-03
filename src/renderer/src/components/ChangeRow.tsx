@@ -6,6 +6,7 @@ import { ageCell } from '../age.ts'
 import { Highlight } from './Highlight.tsx'
 import { ChainIcon, CheckIcon, CommentIcon, ConflictIcon, ForkIcon, LockIcon } from './Icons.tsx'
 import { SequencePicker } from './SequencePicker.tsx'
+import { SequenceRows } from './SequenceRows.tsx'
 import { actionClass, changeActions, type ActionSpec } from './actions.ts'
 import { ago } from '../time.ts'
 import { ReviewButton } from './ReviewButton.tsx'
@@ -83,7 +84,7 @@ export function FamilyCard(props: { family: ChangeFamily; lead: ChangeView; self
  * reviewers and buttons, as in a family card. The owner edits the members
  * from the head line.
  */
-export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; self: AccountInfo; onAct: (a: ChangeAction) => Promise<void>; sort: SortId; search: string }) {
+export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; self: AccountInfo; onAct: (a: ChangeAction) => Promise<void>; sort: SortId; search: string; collapseContext: boolean }) {
   const { chain } = props
   const anchor = chain.members[0]!
   const c = anchor.change
@@ -117,7 +118,8 @@ export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedS
           </span>
         ))}
       </div>
-      {chain.members.map((v, i) => {
+      <SequenceRows chain={chain} collapseContext={props.collapseContext} renderStep={(i) => {
+        const v = chain.members[i]!
         const family = chain.families?.[i]
         const reference = chain.references?.[i]
         const status = chainStepStatus(chain, i, next)
@@ -133,7 +135,7 @@ export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedS
           </>
         )
         if (family && family.members.length > 1) return (
-          <div key={v.change.id} className="sequence-family" role="group" aria-label={`${v.change.subject}: ${family.members.length} branches`}>
+          <div className="sequence-family" role="group" aria-label={`${v.change.subject}: ${family.members.length} branches`}>
             <div className="sequence-family-head">
               {title}
               <Tooltip text={`${family.members.length} related branches. Change-Id ${family.key}`} focusable><span className="badge branch"><ForkIcon /> {family.members.length} branches</span></Tooltip>
@@ -143,8 +145,8 @@ export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedS
             ))}
           </div>
         )
-        return <BranchRow key={v.change.id} view={v} self={props.self} onAct={props.onAct} sort={props.sort} search={props.search} slack lead={title} />
-      })}
+        return <BranchRow view={v} self={props.self} onAct={props.onAct} sort={props.sort} search={props.search} slack lead={title} />
+      }} />
     </li>
   )
 }
