@@ -229,7 +229,7 @@ export function Board(props: {
     return (
       <main className="board">
         {summary}
-        <Ledger sections={sections} sort={props.sort} search={props.filter.search} self={props.self} onAct={props.onAct} />
+        <Ledger sections={sections} sort={props.sort} search={props.filter.search} self={props.self} onAct={props.onAct} collapseSequenceContext={props.tab === 'needs-my-review'} />
       </main>
     )
   }
@@ -266,7 +266,7 @@ export function Board(props: {
                 <Fragment key={r.chain?.key ?? r.family?.key ?? r.view.change.id}>
                   {r.stub && <StubCard set={r.stub} lead={r.view} onAct={props.onAct} />}
                   {r.chain ? (
-                    <ChainCard chain={r.chain} lead={r.view} all={r.related} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} />
+                    <ChainCard chain={r.chain} lead={r.view} all={r.related} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} collapseContext={props.tab === 'needs-my-review'} />
                   ) : r.family ? (
                     <FamilyCard family={r.family} lead={r.view} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} />
                   ) : (

@@ -589,6 +589,10 @@ mark { background: var(--warn-bg); color: inherit; border-radius: 2px; padding: 
 /* Each sequence member has the same hanging Slack tab as an ordinary card. */
 .change.chain .change-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; position: relative; border-top: 1px solid var(--border); padding-top: 18px; }
 .change.chain .change-row + .change-row > .cell { border-top: none; }
+.change.chain > .sequence-gap { grid-column: 1 / -1; border-top: 1px solid var(--border); padding: 2px 0; }
+.sequence-gap .sequence-gap-toggle { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; }
+.sequence-gap-arrow { flex: 0 0 20px; text-align: center; }
+.ledger .sequence-gap td { padding: 2px 4px; background: var(--band); border: 1px solid var(--band-border); }
 .change.chain .change-row > .tabmark { right: 0; }
 .change.chain .change-row:hover > .tabmark.add, .change.chain .change-row:focus-within > .tabmark.add { opacity: 1; }
 .change.chain .c-branch .subj { overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; display: block; }
