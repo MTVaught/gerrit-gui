@@ -16,7 +16,7 @@ import type {
   Team,
 } from './types.ts'
 import { WORKFLOW_COLORS } from './workflow-colors.ts'
-import { CODE_REVIEW, IN_PERSON_REVIEW_KEY, MERGER_TAG_PREFIX, READY_TO_MERGE_TAG, REVIEWER_TAG_PREFIX, REVIEW_REQUESTED_KEY, READY_TO_MERGE_KEY, SEQUENCE_TAG, SLACK_TAG_PREFIX, VERIFIED } from './constants.ts'
+import { CODE_REVIEW, IN_PERSON_REVIEW_KEY, MERGER_TAG_PREFIX, PRIORITY_TAG, READY_TO_MERGE_TAG, REVIEWER_TAG_PREFIX, REVIEW_REQUESTED_KEY, READY_TO_MERGE_KEY, SEQUENCE_TAG, SLACK_TAG_PREFIX, VERIFIED } from './constants.ts'
 
 export function isBot(a: AccountInfo): boolean {
   return a.tags?.includes('SERVICE_USER') ?? false
@@ -1374,12 +1374,13 @@ export interface ViewFilter {
   search: string
   authors: AccountInfo[]
   scopes: AuthorScope[]
+  priorityOnly?: boolean
 }
 
 export const EMPTY_FILTER: ViewFilter = { search: '', authors: [], scopes: [] }
 
 export function isFilterActive(f: ViewFilter): boolean {
-  return f.search.trim().length > 0 || f.authors.length > 0 || f.scopes.length > 0
+  return f.priorityOnly === true || f.search.trim().length > 0 || f.authors.length > 0 || f.scopes.length > 0
 }
 
 function inScope(v: ChangeView, scope: AuthorScope): boolean {
@@ -1390,6 +1391,7 @@ function inScope(v: ChangeView, scope: AuthorScope): boolean {
 }
 
 export function matchesFilter(v: ChangeView, f: ViewFilter): boolean {
+  if (f.priorityOnly && !hasTag(v.change, PRIORITY_TAG)) return false
   const q = f.search.trim().toLowerCase()
   if (q && !v.change.subject.toLowerCase().includes(q)
     && String(v.change._number) !== q.replace(/^#/, '')

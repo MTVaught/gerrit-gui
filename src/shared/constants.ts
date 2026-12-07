@@ -25,6 +25,8 @@ export const SLACK_TAG_PREFIX = 'slack:'
  * which comes from the commits' parents.
  */
 export const SEQUENCE_TAG = 'sequence'
+/** Shared priority for one Gerrit change, across patch sets. */
+export const PRIORITY_TAG = 'priority'
 /**
  * Custom keyed value listing every patch set the author asked to have
  * reviewed, comma-separated in the order asked: "2,4,5". Each request appends;

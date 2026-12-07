@@ -281,8 +281,28 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 .ledger tr:hover > td.c > .tabmark.add, .ledger tr:focus-within > td.c > .tabmark.add { opacity: 1; }
 .ledger .tabmark { top: 0; right: 0; padding: 0 6px 1px; font-size: 10px; }
 .ledger .tabmark .long { display: none; }
-.ledger td.c:has(> .tabmark) > .t { padding-right: 58px; }
-.ledger td.c:has(> .tabmark.add) > .t { padding-right: 30px; }
+.ledger td.c:has(> .tabmark) > .ledger-subject { padding-right: 58px; }
+.ledger td.c:has(> .tabmark.add) > .ledger-subject { padding-right: 30px; }
+.priority-flag { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 5px; background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; vertical-align: middle; }
+.priority-flag svg { width: 12px; height: 12px; }
+.priority-flag[aria-pressed="true"] { color: var(--warn); background: var(--warn-bg); border-color: transparent; font-weight: 600; }
+.priority-flag:hover:not(:disabled) { border-color: var(--muted); }
+.priority-flag:disabled { cursor: default; opacity: .6; }
+.priority-group > h3, .ledger tr.g.priority-group td { color: var(--warn); }
+.priority-group > h3 > svg, .ledger tr.priority-group > td > svg { width: 13px; height: 13px; vertical-align: -2px; }
+.ledger tr.priority-group > td > svg { margin-right: 5px; }
+.priority-sequence-link, .priority-reference { font-size: 12px; }
+.priority-sequence-link { grid-column: 1 / -1; }
+.priority-sequence-link .link, .priority-reference .link, .hide-sequence-context { color: var(--accent); }
+.priority-reference { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; }
+.change > .priority-reference, .sequence-family > .priority-reference { border-top: 1px solid var(--border); }
+.sequence-family > .priority-reference { padding-left: 38px; }
+.hide-sequence-context { margin-left: auto; font-size: 12px; font-weight: 400; letter-spacing: normal; text-transform: none; }
+.ledger .hide-sequence-context { float: right; }
+.ledger .priority-reference { padding: 0; }
+.ledger-subject { display: flex; align-items: center; gap: 5px; }
+.ledger-subject > .t { min-width: 0; width: auto; }
+.ledger-subject > .step { width: 16px; height: 16px; flex-basis: 16px; }
 /* Reviewers outside the team: dashed outline, and only a tint for a vote, so they read as advisory. */
 .chip.tagonly { border: 1px dotted currentColor; }
 .chip.ext { border: 1px dashed var(--muted); color: var(--muted); background: none; }

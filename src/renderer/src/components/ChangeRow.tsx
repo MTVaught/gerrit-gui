@@ -20,6 +20,8 @@ import { commitMessage } from '../../../shared/trailers.ts'
 import { SlackLink } from './SlackLink.tsx'
 import { api } from '../api.ts'
 import { useNames } from '../names.ts'
+import { PriorityFlag } from './PriorityFlag.tsx'
+import { PriorityReference, priorityCardId } from './PriorityLinks.tsx'
 
 /** What the reviewer chips and the buttons of one change need. */
 interface ActProps {
@@ -37,6 +39,8 @@ interface RowProps extends ActProps {
   lead?: ReactNode
   /** A sequence member keeps its own Slack tab at the row's top right. */
   slack?: boolean
+  /** A standalone card puts its flag in the header. */
+  priorityInHeader?: boolean
 }
 
 /**
@@ -44,13 +48,14 @@ interface RowProps extends ActProps {
  * same row a family card uses for each of its branches, so a change reads
  * the same whether or not it has cherry-picks.
  */
-export function ChangeRow(props: RowProps) {
+export function ChangeRow(props: RowProps & { priorityCard?: boolean; sequenceLink?: ReactNode }) {
   const { view: v } = props
   return (
-    <li className={`change state-${v.state}`}>
+    <li className={`change state-${v.state}`} id={props.priorityCard ? priorityCardId(v.change._number) : undefined} tabIndex={props.priorityCard ? -1 : undefined}>
       <SlackLink view={v} onAct={props.onAct} variant="tab" />
-      <CardHead view={v} search={props.search} />
-      <BranchRow {...props} />
+      <CardHead view={v} search={props.search} priority={<PriorityFlag change={v.change} onAct={props.onAct} />} />
+      {props.sequenceLink}
+      <BranchRow {...props} priorityInHeader />
     </li>
   )
 }
@@ -61,14 +66,16 @@ export function ChangeRow(props: RowProps) {
  * the change is still open and where it is already in. Each row keeps its
  * own reviewers and buttons, because Gerrit reviews each branch on its own.
  */
-export function FamilyCard(props: { family: ChangeFamily; lead: ChangeView; self: AccountInfo; onAct: (a: ChangeAction) => Promise<void>; sort: SortId; search: string }) {
+export function FamilyCard(props: { family: ChangeFamily; lead: ChangeView; self: AccountInfo; onAct: (a: ChangeAction) => Promise<void>; sort: SortId; search: string; promoted: ReadonlySet<number> }) {
   const { family: f, lead } = props
   return (
     <li className={`change family state-${lead.state}`}>
       {/* A family keeps one conversation, on its lead change; the tag is on that change alone. */}
       <SlackLink view={lead} onAct={props.onAct} variant="tab" />
       <CardHead view={lead} family={f} search={props.search} />
-      {f.members.map((v) => (
+      {f.members.map((v) => props.promoted.has(v.change._number) ? (
+        <PriorityReference key={v.change.id} view={v} branch />
+      ) : (
         <BranchRow key={v.change.id} view={v} self={props.self} onAct={props.onAct} sort={props.sort} search={props.search} />
       ))}
     </li>
@@ -84,7 +91,7 @@ export function FamilyCard(props: { family: ChangeFamily; lead: ChangeView; self
  * reviewers and buttons, as in a family card. The owner edits the members
  * from the head line.
  */
-export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; self: AccountInfo; onAct: (a: ChangeAction) => Promise<void>; sort: SortId; search: string; collapseContext: boolean }) {
+export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; self: AccountInfo; onAct: (a: ChangeAction) => Promise<void>; sort: SortId; search: string; collapseContext: boolean; promoted: ReadonlySet<number> }) {
   const { chain } = props
   const anchor = chain.members[0]!
   const c = anchor.change
@@ -140,11 +147,14 @@ export function ChainCard(props: { chain: Chain; lead: ChangeView; all: RelatedS
               {title}
               <Tooltip text={`${family.members.length} related branches. Change-Id ${family.key}`} focusable><span className="badge branch"><ForkIcon /> {family.members.length} branches</span></Tooltip>
             </div>
-            {reference ? <SequenceFamilyReference reference={reference} /> : family.members.map((member) => (
+            {reference ? <SequenceFamilyReference reference={reference} /> : family.members.map((member) => props.promoted.has(member.change._number) ? (
+              <PriorityReference key={member.change.id} view={member} branch />
+            ) : (
               <BranchRow key={member.change.id} view={member} self={props.self} onAct={props.onAct} sort={props.sort} search={props.search} slack />
             ))}
           </div>
         )
+        if (props.promoted.has(v.change._number)) return <PriorityReference view={v} step={<Step view={v} index={i} next={status.next} done={status.done} />} />
         return <BranchRow view={v} self={props.self} onAct={props.onAct} sort={props.sort} search={props.search} slack lead={title} />
       }} />
     </li>
@@ -216,7 +226,7 @@ export function StubCard(props: { set: RelatedSet; lead: ChangeView; onAct: (a: 
 }
 
 /** Subject, branch count for a family, and who owns it where. */
-function CardHead(props: { view: ChangeView; family?: ChangeFamily; search: string }) {
+function CardHead(props: { view: ChangeView; family?: ChangeFamily; search: string; priority?: ReactNode }) {
   const { view: v, family: f } = props
   const c = v.change
   return (
@@ -224,6 +234,7 @@ function CardHead(props: { view: ChangeView; family?: ChangeFamily; search: stri
       <button className="link subject" onClick={() => void api.openChange({ id: c._number, project: c.project })} title={`Open #${c._number} in Gerrit`}>
         <Highlight text={c.subject} term={props.search} />
       </button>
+      {props.priority}
       {f && (
         <Tooltip text={`${f.members.length} related branches. Change-Id ${f.key}`} focusable><span className="badge branch">
           <ForkIcon /> {f.members.length} branches
@@ -256,6 +267,7 @@ function BranchRow(props: RowProps) {
             <code>{c.branch}</code>
           </button>
         )}
+        {!props.priorityInHeader && <PriorityFlag change={c} onAct={props.onAct} />}
       </span>
       <span className="cell c-state">
         <span className={`badge ${v.state}`} title={merger ? `The owner asked ${merger} to merge` : undefined}>
