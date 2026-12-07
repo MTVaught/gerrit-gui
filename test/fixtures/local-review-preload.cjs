@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 if (process.env.REVIEW_SPELLING_FIXTURE) require('./spelling-preload.cjs')
 let settings = { serverUrl: 'https://gerrit.example.com', username: 'alex', projects: [], teams: [], primaryTeam: '', mergers: [], badgeStyle: 'color', showZeroCounts: false, showAppBadge: false, showTrayCounts: false, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [], localReview: false, hasPassword: true, encrypted: true }
 if (process.env.REVIEW_PORTED_FIXTURE) settings.localReview = true
+if (process.env.REVIEW_BLAME_MESSAGE) settings.localReview = true
 const self = { _account_id: 1, username: 'alex', name: 'Alex Rivera', email: 'alex@example.com' }
 const owner = { _account_id: 2, username: 'sam', name: 'Sam Chen', email: 'sam@example.com' }
 const now = process.env.REVIEW_FIXTURE_NOW ?? new Date().toISOString().replace('T', ' ').replace('Z', '')
@@ -117,7 +118,7 @@ contextBridge.exposeInMainWorld('api', {
   acknowledgeNativeReview: id => { if (process.env.REVIEW_NATIVE_FIXTURE) ipcRenderer.send('fixture:reviewHandled', id) },
   setBadge: () => undefined, lookupAccounts: async () => [],
   reviewCommentPositions: async () => historicalPositions,
-  reviewBlame: async () => [{ author: 'Sam Chen', id: 'abc12345', time: Date.now() / 1000, commit_msg: 'Bound telemetry batches', ranges: [{ start: 1, end: 40 }] }],
+  reviewBlame: async () => [{ author: 'Sam Chen', id: 'abc12345', time: Date.now() / 1000, commit_msg: process.env.REVIEW_BLAME_MESSAGE ?? 'Bound telemetry batches', ranges: [{ start: 1, end: 40 }] }],
   previewReviewFix: async (_id, _ps, suggestion) => Object.fromEntries(suggestion.replacements.map(part => [part.path, { content: [{ a: ['old source'], b: part.replacement.split('\n') }]}])),
   applyProvidedReviewFix: async (id, patchSet, suggestion) => { appliedFixes.push({ id, patchSet, suggestion }) },
   openUrl: noOp,
