@@ -39,9 +39,10 @@ jobs:
             platform: mac
           - os: windows-latest
             platform: win
-    # Run unsigned CI on Intel and package both x64 and arm64 from package.json.
+    # Use Intel for CI and signed releases because ARM64 jobs can time out
+    # waiting for a runner. package.json still builds both x64 and arm64.
     # Keep the matrix value for the existing required check and artifact names.
-    runs-on: ${{ !inputs.sign && matrix.platform == 'mac' && 'macos-26-intel' || matrix.os }}
+    runs-on: ${{ matrix.platform == 'mac' && 'macos-26-intel' || matrix.os }}
     # Git Bash on Windows too. PowerShell splits an argument such as
     # -c.extraMetadata.version=1.2.3 at the dot, which broke the Package step.
     defaults:
