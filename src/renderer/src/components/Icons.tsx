@@ -1,5 +1,11 @@
 const common = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true }
 
+export const FlagIcon = () => (
+  <svg {...common}>
+    <path d="M5 21V4m0 1c5-5 9 5 14 0v10c-5 5-9-5-14 0" />
+  </svg>
+)
+
 export const ConflictIcon = () => (
   <svg {...common} width={12} height={12} viewBox="0 0 16 16" strokeWidth={1.5}>
     <path d="M8 1.8 14.2 13H1.8L8 1.8Z" />

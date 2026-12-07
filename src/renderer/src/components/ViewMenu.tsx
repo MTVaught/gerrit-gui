@@ -18,7 +18,7 @@ import { api } from '../api.ts'
 
 /** Non-default settings the button's badge counts: the search, the author filter, the sort. */
 export function activeViewCount(filter: ViewFilter, sort: SortId): number {
-  return (filter.search.trim() ? 1 : 0) + (filter.authors.length + filter.scopes.length > 0 ? 1 : 0) + (sort !== DEFAULT_SORT ? 1 : 0)
+  return (filter.search.trim() ? 1 : 0) + (filter.authors.length + filter.scopes.length > 0 ? 1 : 0) + (filter.priorityOnly ? 1 : 0) + (sort !== DEFAULT_SORT ? 1 : 0)
 }
 
 /** Owners shown before typing: the people with the most changes on the tab. */
@@ -230,6 +230,11 @@ export function ViewMenu(props: {
               ))}
             </ul>
           )}
+          <h4>Show</h4>
+          <label className="opt">
+            <input type="checkbox" checked={filter.priorityOnly ?? false} onChange={(e) => onFilter({ ...filter, priorityOnly: e.target.checked })} />
+            Priority only
+          </label>
           <h4>Sort by</h4>
           {SORT_OPTIONS.map((o) => (
             <label key={o.id} className="opt" title={o.title}>

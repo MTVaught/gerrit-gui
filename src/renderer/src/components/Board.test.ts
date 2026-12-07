@@ -42,9 +42,9 @@ test('Board renders sequence families and review gaps in both layouts', async ()
         for (const number of [102, 103, 104]) assert.equal(html.split(`#${number}`).length - 1 > 0, true)
       }
     }
-    const render = (input: ChangeInfo[], compact: boolean, search = '', tab: TabId = 'reviewing') => renderToStaticMarkup(createElement(Board, {
+    const render = (input: ChangeInfo[], compact: boolean, search = '', tab: TabId = 'reviewing', priorityOnly = false) => renderToStaticMarkup(createElement(Board, {
       tab, views: classifyAll(input, reviewer._account_id), self: reviewer, compact,
-      loading: false, sort: DEFAULT_SORT, filter: { ...EMPTY_FILTER, search },
+      loading: false, sort: DEFAULT_SORT, filter: { ...EMPTY_FILTER, search, priorityOnly },
       setup: NO_TEAMS, teamPick: undefined, onAct: async () => {}, onFilter: () => {}, onGoTo: () => {},
     }))
     const releaseBase = change(201, 'release/1', 'Ireleasebase', 'tip-release')
@@ -76,6 +76,14 @@ test('Board renders sequence families and review gaps in both layouts', async ()
       assert.match(pendingBranch, /Show 1 context change · step 1/)
       assert.doesNotMatch(pendingBranch, /data-change-number="101"/)
       assert.match(pendingBranch, /data-change-number="103"/)
+      const priorityBranch = pending.find((c) => c._number === 103)!
+      priorityBranch.hashtags!.push('priority')
+      const promotedBranch = render(pending, compact, '', 'needs-my-review')
+      assert.match(promotedBranch, /id="priority-card:103"/)
+      assert.match(promotedBranch, /id="priority-step:103"/)
+      assert.match(promotedBranch, /Step 2 of 2/)
+      assert.match(promotedBranch, /Mark #104 as priority/)
+      assert.doesNotMatch(promotedBranch, /id="priority-card:104"/)
       const filtered = structuredClone(overlapping)
       filtered.find((c) => c._number === 103)!.subject = 'Release-specific settings follow-up'
       const filteredHtml = render(filtered, compact, 'Release-specific')
@@ -120,6 +128,24 @@ test('Board renders sequence families and review gaps in both layouts', async ()
       const reviewing = render(spread, compact)
       assert.deepEqual(numbers(reviewing), spread.map(step => step._number))
       assert.doesNotMatch(reviewing, /sequence-gap-toggle/)
+    }
+    const flagged = structuredClone(spread)
+    for (const index of [0, 6, 10]) flagged[index]!.hashtags!.push('priority')
+    for (const compact of [false, true]) {
+      const needsReview = render(flagged, compact, '', 'needs-my-review')
+      assert.match(needsReview, /id="priority-card:507"/)
+      assert.match(needsReview, /id="priority-card:511"/)
+      assert.doesNotMatch(needsReview, /id="priority-card:501"/)
+      assert.equal(numbers(needsReview).filter(id => id === 507 || id === 511).length, 2)
+      assert.match(needsReview, /id="priority-step:507"[\s\S]*id="priority-step:511"/)
+      assert.match(needsReview, /Mark #503 as priority/)
+      assert.match(needsReview, /Show 3 context changes · steps 4–6/)
+      const only = render(flagged, compact, '', 'needs-my-review', true)
+      assert.deepEqual(numbers(only).sort(), [507, 511])
+      assert.match(only, /<b>2<\/b> priority reviews/)
+      assert.doesNotMatch(only, /id="priority-step:507"/)
+      const search = render(flagged, compact, '511', 'needs-my-review', true)
+      assert.deepEqual(numbers(search), [511])
     }
     const fullyOverlapping = structuredClone(overlapping)
     fullyOverlapping[0]!.change_id = 'Ireleasebase'

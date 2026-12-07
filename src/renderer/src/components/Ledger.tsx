@@ -7,7 +7,7 @@ import { SequenceFamilyReference, PatchSetIndicators, FlagBadge, MyLastReview, R
 import { MergerPicker } from './MergerPicker.tsx'
 import { useNames } from '../names.ts'
 import { Highlight } from './Highlight.tsx'
-import { ChainIcon, CheckIcon, ForkIcon } from './Icons.tsx'
+import { ChainIcon, CheckIcon, FlagIcon, ForkIcon } from './Icons.tsx'
 import { SequencePicker } from './SequencePicker.tsx'
 import { SequenceRows } from './SequenceRows.tsx'
 import { ReviewButton, previousVote } from './ReviewButton.tsx'
@@ -19,6 +19,8 @@ import type { Section } from './Board.tsx'
 import { api } from '../api.ts'
 import { TagsButton } from './TagsButton.tsx'
 import { commitMessage } from '../../../shared/trailers.ts'
+import { PriorityFlag } from './PriorityFlag.tsx'
+import { priorityCardId, PriorityReference, PrioritySequenceLink } from './PriorityLinks.tsx'
 
 /**
  * Compact layout: a ledger with one line per change. Columns are fixed so
@@ -32,6 +34,8 @@ import { commitMessage } from '../../../shared/trailers.ts'
 export function Ledger(props: {
   sections: Section[]
   collapseSequenceContext: boolean
+  promoted: ReadonlySet<number>
+  onShowSequence: (id: number) => void
   sort: SortId
   /** Search text from the View menu, marked in the subject. */
   search: string
@@ -59,9 +63,11 @@ export function Ledger(props: {
       </thead>
       {props.sections.map((g) => (
         <tbody key={g.title}>
-          <tr className="g">
+          <tr className={g.priority ? 'g priority-group' : 'g'}>
             <td colSpan={columns}>
+              {g.priority && <FlagIcon />}
               {g.title}
+              {g.closeContext && <button className="link hide-sequence-context" onClick={g.closeContext}>Hide sequence</button>}
               {g.hint && <span className="hint">{g.hint}</span>}
             </td>
           </tr>
@@ -70,7 +76,14 @@ export function Ledger(props: {
             return (
               <Fragment key={r.chain?.key ?? r.family?.key ?? r.view.change.id}>
                 {r.stub && <StubLine set={r.stub} lead={r.view} onAct={props.onAct} columns={columns} />}
-                {r.chain ? <ChainBox chain={r.chain} lead={r.view} all={r.related} collapseContext={props.collapseSequenceContext} {...line} /> : r.family ? <FamilyBox family={r.family} lead={r.view} {...line} /> : <LedgerRow view={r.view} {...line} />}
+                {r.stubOnly ? null : r.chain ? (
+                  <ChainBox chain={r.chain} lead={r.view} all={r.related} collapseContext={props.collapseSequenceContext} promoted={props.promoted} {...line} />
+                ) : r.family ? (
+                  <FamilyBox family={r.family} lead={r.view} promoted={props.promoted} {...line} />
+                ) : (
+                  <LedgerRow view={r.view} priorityCard={r.priority} {...line}
+                    sequenceLink={r.sequence && <PrioritySequenceLink view={r.view} location={r.sequence} onShow={props.onShowSequence} />} />
+                )}
               </Fragment>
             )
           })}
@@ -87,8 +100,8 @@ export function Ledger(props: {
  * merged ones included and greyed, so the box says where the change is
  * still open and where it is already in.
  */
-function FamilyBox(props: { family: ChangeFamily; lead: ChangeView } & LineProps) {
-  const { family: f, lead, ...line } = props
+function FamilyBox(props: { family: ChangeFamily; lead: ChangeView; promoted: ReadonlySet<number> } & LineProps) {
+  const { family: f, lead, promoted, ...line } = props
   return (
     <>
       <tr className="fsp">
@@ -107,9 +120,9 @@ function FamilyBox(props: { family: ChangeFamily; lead: ChangeView } & LineProps
           </span>
         </td>
       </tr>
-      {f.members.map((v, i) => (
-        <LedgerRow key={v.change.id} view={v} {...line} member={{ last: i === f.members.length - 1 }} />
-      ))}
+      {f.members.map((v, i) => promoted.has(v.change._number) ? (
+        <PriorityMember key={v.change.id} view={v} columns={line.columns} last={i === f.members.length - 1} branch />
+      ) : <LedgerRow key={v.change.id} view={v} {...line} member={{ last: i === f.members.length - 1 }} />)}
       <tr className="fsp">
         <td colSpan={line.columns} />
       </tr>
@@ -122,8 +135,8 @@ function FamilyBox(props: { family: ChangeFamily; lead: ChangeView } & LineProps
  * the branch, the members titled by their subject with a step in front,
  * base first. The owner's Edit button is on the header.
  */
-function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; collapseContext: boolean } & LineProps) {
-  const { chain, lead, all, collapseContext, ...line } = props
+function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | null; collapseContext: boolean; promoted: ReadonlySet<number> } & LineProps) {
+  const { chain, all, collapseContext, promoted, ...line } = props
   const next = nextInChain(chain)
   const anchor = chain.members[0]!
   return (
@@ -175,17 +188,33 @@ function ChainBox(props: { chain: Chain; lead: ChangeView; all: RelatedSet | nul
               <Tooltip text={`${family.members.length} related branches. Change-Id ${family.key}`} focusable><span className="n muted"><ForkIcon /> {family.members.length} branches
               </span></Tooltip>
             </td></tr>
-            {reference ? <tr className="mem"><td colSpan={line.columns}><SequenceFamilyReference reference={reference} /></td></tr> : family.members.map((member, j) => (
-              <LedgerRow key={member.change.id} view={member} {...line} member={{ last: i === chain.members.length - 1 && j === family.members.length - 1 }} />
-            ))}
+            {reference ? <tr className="mem"><td colSpan={line.columns}><SequenceFamilyReference reference={reference} /></td></tr> : family.members.map((member, j) => {
+              const last = i === chain.members.length - 1 && j === family.members.length - 1
+              return promoted.has(member.change._number)
+                ? <PriorityMember key={member.change.id} view={member} columns={line.columns} last={last} branch />
+                : <LedgerRow key={member.change.id} view={member} {...line} member={{ last }} />
+            })}
           </>
         )
+        if (promoted.has(v.change._number)) {
+          return <PriorityMember view={v} columns={line.columns} last={i === chain.members.length - 1} step={step} />
+        }
         return <LedgerRow view={v} {...line} member={{ last: i === chain.members.length - 1, title, step }} />
       }} />
       <tr className="fsp">
         <td colSpan={line.columns} />
       </tr>
     </>
+  )
+}
+
+function PriorityMember(props: { view: ChangeView; columns: number; last: boolean; step?: ReactNode; branch?: boolean }) {
+  return (
+    <tr className={props.last ? 'mem end' : 'mem'}>
+      <td colSpan={props.columns}>
+        <PriorityReference view={props.view} step={props.step} branch={props.branch} />
+      </td>
+    </tr>
   )
 }
 
@@ -229,6 +258,8 @@ interface LineProps {
 function LedgerRow(
   props: LineProps & {
     view: ChangeView
+    priorityCard?: boolean
+    sequenceLink?: ReactNode
     /** A line inside a box: titled by its branch (a family) or by `title` (a sequence: step and subject). */
     member?: { last: boolean; title?: ReactNode; step?: ReactNode }
   },
@@ -272,35 +303,39 @@ function LedgerRow(
   const mem = props.member ? ` mem${props.member.title ? ' seq' : ''}${!open ? ' closed' : ''}${props.member.last && !expanded ? ' end' : ''}` : ''
   return (
     <>
-      <tr data-change-number={c._number} className={`lrow state-${v.state}${expanded ? ' open' : ''}${mem}`}>
+      <tr id={props.priorityCard ? priorityCardId(id) : undefined} tabIndex={props.priorityCard ? -1 : undefined}
+        data-change-number={c._number} className={`lrow state-${v.state}${expanded ? ' open' : ''}${mem}`}>
         <td className="c" onClick={toggle}>
           {/* The conversation's tab hangs from the top edge of the line, over the right end of the subject. */}
           <SlackLink view={v} onAct={props.onAct} variant="tab" />
-          {props.member?.step}
-          {props.member ? (
-            // A member line is titled by its branch; the title opens that branch's change, the rest of the cell toggles the details.
-            <button
-              className="link t"
-              title={`Open #${id} in Gerrit`}
-              onClick={(e) => {
-                e.stopPropagation()
-                void api.openChange({ id, project: c.project })
-              }}
-            >
-              {props.member.title ?? <code>{c.branch}</code>}
-            </button>
-          ) : (
-            <button
-              className="link t"
-              aria-expanded={expanded}
-              onClick={(e) => {
-                e.stopPropagation()
-                toggle()
-              }}
-            >
-              <Highlight text={c.subject} term={props.search} />
-            </button>
-          )}
+          <div className="ledger-subject">
+            {props.member?.step}
+            {props.member ? (
+              // A member line is titled by its branch; the title opens that branch's change, the rest of the cell toggles the details.
+              <button
+                className="link t"
+                title={`Open #${id} in Gerrit`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void api.openChange({ id, project: c.project })
+                }}
+              >
+                {props.member.title ?? <code>{c.branch}</code>}
+              </button>
+            ) : (
+              <button
+                className="link t"
+                aria-expanded={expanded}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  toggle()
+                }}
+              >
+                <Highlight text={c.subject} term={props.search} />
+              </button>
+            )}
+            <PriorityFlag change={c} onAct={props.onAct} compact />
+          </div>
           <Tooltip text={`${c.project} · ${c.branch}`}><div className="s">
             {sub.map((part, i) => (
               <Fragment key={i}>
@@ -309,6 +344,7 @@ function LedgerRow(
               </Fragment>
             ))}
           </div></Tooltip>
+          {props.sequenceLink}
         </td>
         {props.showCi && (
           <td className="ci" onClick={toggle}>

@@ -1,5 +1,6 @@
-import { Fragment, useMemo } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { AccountInfo, ChangeAction, ChangeView, TabId } from '../../../shared/types.ts'
+import { PRIORITY_TAG } from '../../../shared/constants.ts'
 import {
   AUTHOR_SCOPES,
   DEFAULT_SORT,
@@ -12,6 +13,7 @@ import {
   filterViews,
   groupByChangeId,
   groupsFor,
+  hasTag,
   isExternalReview,
   isFilterActive,
   relatedSetOf,
@@ -33,6 +35,8 @@ import {
 } from '../../../shared/model.ts'
 import { ChainCard, ChangeRow, FamilyCard, SizerRow, StubCard } from './ChangeRow.tsx'
 import { Ledger } from './Ledger.tsx'
+import { FlagIcon } from './Icons.tsx'
+import { focusBoardItem, PrioritySequenceLink, priorityStepId, showSequenceId, type SequenceLocation } from './PriorityLinks.tsx'
 
 export type { Group, TabId }
 export { groupsFor, isExternalReview }
@@ -68,10 +72,13 @@ export interface Row {
   related: RelatedSet | null
   /** A set of the owner's related changes with no sequence yet, led by this change on this tab: the stub is drawn above the card. */
   stub: RelatedSet | null
+  stubOnly?: boolean
+  priority?: boolean
+  sequence?: SequenceLocation
 }
 
 /** A section with its entries folded into rows: a family is one row, led by its most urgent member on this tab. */
-export type Section = Group & { rows: Row[] }
+export type Section = Group & { rows: Row[]; priority?: boolean; closeContext?: () => void }
 
 const EMPTY: Record<Exclude<TabId, 'needs-my-review' | 'team-reviews'>, string> = {
   reviewing: 'You are not a reviewer on any open change.',
@@ -145,6 +152,19 @@ export function Board(props: {
   onAct: (a: ChangeAction) => Promise<void>
   onGoTo: (tab: TabId) => void
 }) {
+  const [sequenceContext, setSequenceContext] = useState<number | null>(null)
+  useEffect(() => setSequenceContext(null), [props.tab, props.filter])
+  useLayoutEffect(() => {
+    if (sequenceContext !== null && props.filter.priorityOnly) focusBoardItem(priorityStepId(sequenceContext))
+  }, [sequenceContext, props.filter.priorityOnly, props.compact])
+  const showSequence = (id: number) => {
+    if (props.filter.priorityOnly) setSequenceContext(id)
+    focusBoardItem(priorityStepId(id))
+  }
+  const closeContext = () => {
+    if (sequenceContext !== null) focusBoardItem(showSequenceId(sequenceContext))
+    setSequenceContext(null)
+  }
   // Sequence steps keep their complete cherry-pick families inside the card.
   const chains = useMemo(() => sequenceCards(props.views), [props.views])
   const chainOf = useMemo(() => {
@@ -170,9 +190,21 @@ export function Board(props: {
   const team = props.tab === 'team-reviews'
   const all = groupsFor(props.tab, props.views, team ? props.teamPick : undefined)
   const groups = all.map((g) => ({ ...g, items: filterViews(g.items, props.filter) })).filter((g) => g.items.length > 0)
+  const candidates = groups.flatMap((g) => g.items)
+  const priorityViews = sortViews(candidates.filter((v) => hasTag(v.change, PRIORITY_TAG)), props.sort)
+  const promoted = new Set(priorityViews.map((v) => v.change._number))
+  const noGrouping = { family: null, chain: null, related: null, stub: null }
+  const priorityRows = priorityViews.map((view): Row => {
+    const chain = chainOf.get(view)
+    if (!chain) return { ...noGrouping, view, priority: true }
+    const index = chain.members.findIndex((member, i) =>
+      !chain.references?.[i] && (chain.families?.[i]?.members ?? [member]).includes(view),
+    )
+    return { ...noGrouping, view, priority: true, sequence: { chain, index } }
+  })
   // The counts are cards: a family counts once, however many branches.
   const total = countFamilies(all.flatMap((g) => g.items), props.views)
-  const shown = countFamilies(groups.flatMap((g) => g.items), props.views)
+  const shown = props.filter.priorityOnly ? priorityRows.length : countFamilies(candidates, props.views)
   // A family is one card, led by its most urgent branch on this tab (see
   // URGENCY). It sits in that branch's section, at that branch's sort
   // position. A tie goes to the earliest section, so on Reviewing a branch
@@ -188,22 +220,38 @@ export function Board(props: {
   const lead = familyLeads(familyGroups, props.views.filter((v) => !chainOf.has(v)))
   const chainLead = chainLeads(groups, chains)
   const stubLead = chainLeads(groups, [...new Set(stubs.values())])
-  const sections: Section[] = groups
+  const regularSections: Section[] = props.filter.priorityOnly ? [] : groups
     .map((g, section) => ({
       ...g,
       rows: sorted[section]!.flatMap((v): Row[] => {
-        const none = { family: null, chain: null, related: null, stub: null }
         const stubSet = stubs.get(v)
         const stub = stubSet && stubLead.get(stubSet.key) === v ? stubSet : null
         const chain = chainOf.get(v)
-        if (chain) return chainLead.get(chain.key) === v ? [{ ...none, view: v, chain, related: relatedSetOf(props.views, chain.members[0]!.change, true) }] : []
+        if (chain) return chainLead.get(chain.key) === v ? [{ ...noGrouping, view: v, chain, related: relatedSetOf(props.views, chain.members[0]!.change, true) }] : []
         const key = familyKey(v.change)
         const f = families.get(key)
-        if (!f || f.members.length === 1) return [{ ...none, view: v, stub }]
-        return lead.get(key) === v ? [{ ...none, view: v, family: f, stub }] : []
+        if (!f || f.members.length === 1) {
+          if (promoted.has(v.change._number)) return stub ? [{ ...noGrouping, view: v, stub, stubOnly: true }] : []
+          return [{ ...noGrouping, view: v, stub }]
+        }
+        return lead.get(key) === v && f.members.some((member) => !promoted.has(member.change._number))
+          ? [{ ...noGrouping, view: v, family: f, stub }] : []
       }),
     }))
     .filter((g) => g.rows.length > 0)
+  const sections: Section[] = []
+  if (priorityRows.length) sections.push({ title: 'Priority', items: priorityViews, rows: priorityRows, priority: true })
+  sections.push(...regularSections)
+  const selected = props.filter.priorityOnly && priorityRows.find((row) => row.view.change._number === sequenceContext)
+  if (selected && selected.sequence) {
+    const { chain } = selected.sequence
+    sections.push({
+      title: 'Sequence context',
+      items: [selected.view],
+      rows: [{ ...noGrouping, view: selected.view, chain, related: relatedSetOf(props.views, chain.members[0]!.change, true) }],
+      closeContext,
+    })
+  }
   if (all.length === 0) {
     if (props.tab === 'needs-my-review') return <NeedsReviewEmpty views={props.views} onGoTo={props.onGoTo} />
     return <div className="panel empty">{props.tab === 'team-reviews' ? teamEmpty(props.teamPick, props.setup.primaryTeam) : EMPTY[props.tab]}</div>
@@ -229,7 +277,7 @@ export function Board(props: {
     return (
       <main className="board">
         {summary}
-        <Ledger sections={sections} sort={props.sort} search={props.filter.search} self={props.self} onAct={props.onAct} collapseSequenceContext={props.tab === 'needs-my-review'} />
+        <Ledger sections={sections} sort={props.sort} search={props.filter.search} self={props.self} onAct={props.onAct} collapseSequenceContext={props.tab === 'needs-my-review'} promoted={promoted} onShowSequence={showSequence} />
       </main>
     )
   }
@@ -256,21 +304,24 @@ export function Board(props: {
       <div className="sections">
         <SizerRow />
         {sections.map((g) => (
-          <section key={g.title} className="group">
+          <section key={g.title} className={g.priority ? 'group priority-group' : 'group'}>
             <h3>
+              {g.priority && <FlagIcon />}
               {g.title}
+              {g.closeContext && <button className="link hide-sequence-context" onClick={g.closeContext}>Hide sequence</button>}
             </h3>
             {g.hint && <p className="muted small">{g.hint}</p>}
             <ul className="changes">
               {g.rows.map((r) => (
                 <Fragment key={r.chain?.key ?? r.family?.key ?? r.view.change.id}>
                   {r.stub && <StubCard set={r.stub} lead={r.view} onAct={props.onAct} />}
-                  {r.chain ? (
-                    <ChainCard chain={r.chain} lead={r.view} all={r.related} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} collapseContext={props.tab === 'needs-my-review'} />
+                  {r.stubOnly ? null : r.chain ? (
+                    <ChainCard chain={r.chain} lead={r.view} all={r.related} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} collapseContext={props.tab === 'needs-my-review'} promoted={promoted} />
                   ) : r.family ? (
-                    <FamilyCard family={r.family} lead={r.view} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} />
+                    <FamilyCard family={r.family} lead={r.view} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} promoted={promoted} />
                   ) : (
-                    <ChangeRow view={r.view} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} />
+                    <ChangeRow view={r.view} self={props.self!} onAct={props.onAct} sort={props.sort} search={props.filter.search} priorityCard={r.priority}
+                      sequenceLink={r.sequence && <PrioritySequenceLink view={r.view} location={r.sequence} onShow={showSequence} />} />
                   )}
                 </Fragment>
               ))}
@@ -293,8 +344,14 @@ function FilterSummary(props: { filter: ViewFilter; sort: SortId; shown: number;
   return (
     <div className="filter-summary" role="status">
       <span>
-        Showing <b>{props.shown}</b> of {props.total}
+        {f.priorityOnly ? <><b>{props.shown}</b> priority {props.shown === 1 ? 'review' : 'reviews'}</> : <>Showing <b>{props.shown}</b> of {props.total}</>}
       </span>
+      {f.priorityOnly && (
+        <span className="chip filt">
+          Priority only
+          <button className="chip-x" aria-label="Clear Priority only" onClick={() => onFilter({ ...f, priorityOnly: false })}>×</button>
+        </span>
+      )}
       {search && (
         <span className="chip filt" title="Title or ID matches this search">
           “{search}”
