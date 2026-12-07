@@ -295,10 +295,21 @@ export default function ReviewEditor({ file, link, preferences, theme, commentsV
   useEffect(() => {
     const code = editor.current?.getModifiedEditor()
     if (!code || !showBlame || !blames) return
-    const decorations = code.createDecorationsCollection(blames.flatMap(blame => blame.ranges.map(range => ({
-      range: new monaco.Range(range.start, 1, range.end, Number.MAX_SAFE_INTEGER),
-      options: { linesDecorationsClassName: 'review-blame-gutter', linesDecorationsTooltip: `${blame.author} · ${blame.id.slice(0, 8)}\n${blame.commit_msg}`, hoverMessage: { value: `${blame.author} · ${blame.id.slice(0, 8)}\n\n${blame.commit_msg}` } },
-    }))))
+    const decorations = code.createDecorationsCollection(blames.flatMap(blame => {
+      const attribution = `${blame.author} · ${blame.id.slice(0, 8)}`
+      // Monaco parses hoverMessage as Markdown. Encode punctuation and indentation as text.
+      const value = `${attribution}\n\n${blame.commit_msg}`
+        .replace(/[\t -/:-@[-`{-~]/g, character => `&#${character.charCodeAt(0)};`)
+        .replace(/\r\n?|\n/g, '  \n')
+      return blame.ranges.map(range => ({
+        range: new monaco.Range(range.start, 1, range.end, Number.MAX_SAFE_INTEGER),
+        options: {
+          linesDecorationsClassName: 'review-blame-gutter',
+          linesDecorationsTooltip: `${attribution}\n${blame.commit_msg}`,
+          hoverMessage: { value },
+        },
+      }))
+    }))
     return () => decorations.clear()
   }, [file, showBlame, blames])
   function focusedEditor() {
@@ -500,7 +511,7 @@ export default function ReviewEditor({ file, link, preferences, theme, commentsV
   return <>
     {tool && <dialog ref={toolDialog} className="review-send-dialog" onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); e.stopPropagation(); setTool(null) }}>
       <h2>{tool === 'outline' ? 'File outline' : 'Blame'} · {file.path.split('/').at(-1)}</h2>
-      {tool === 'outline' ? <><p className="muted">Declarations in the complete file.</p><ul className="review-outline">{outlineItems.map(item => <li key={item.line}><button className="btn" onClick={() => { setTool(null); const code = editor.current?.getModifiedEditor(); code?.setPosition({ lineNumber: item.line, column: 1 }); code?.revealLineInCenter(item.line); code?.focus() }}>{item.line}: {item.name}</button></li>)}</ul>{outlineItems.length === 0 && <p>No declarations found for this file.</p>}</> : <><p className="muted">Select a commit to reveal its code. Commit details also appear when you hover its gutter in the diff.</p>{toolError && <p className="error" role="alert">{toolError}</p>}{!blames && !toolError && <p role="status">Loading blame…</p>}<ul className="review-outline">{blames?.flatMap(blame => blame.ranges.map(range => <li key={`${blame.id}:${range.start}`}><button className="btn" title={blame.commit_msg} onClick={() => { setTool(null); const code = editor.current?.getModifiedEditor(); code?.setPosition({ lineNumber: range.start, column: 1 }); code?.revealLineInCenter(range.start); code?.focus() }}>{range.start}–{range.end} · {blame.author} · {blame.id.slice(0, 8)} · {blame.commit_msg.split('\n')[0]}</button></li>))}</ul></>}
+      {tool === 'outline' ? <><p className="muted">Declarations in the complete file.</p><ul className="review-outline">{outlineItems.map(item => <li key={item.line}><button className="btn" onClick={() => { setTool(null); const code = editor.current?.getModifiedEditor(); code?.setPosition({ lineNumber: item.line, column: 1 }); code?.revealLineInCenter(item.line); code?.focus() }}>{item.line}: {item.name}</button></li>)}</ul>{outlineItems.length === 0 && <p>No declarations found for this file.</p>}</> : <><p className="muted">Select a commit to go to its lines. Point to a line in the updated file to see who last changed it and read the commit message.</p>{toolError && <p className="error" role="alert">{toolError}</p>}{!blames && !toolError && <p role="status">Loading blame…</p>}<ul className="review-outline">{blames?.flatMap(blame => blame.ranges.map(range => <li key={`${blame.id}:${range.start}`}><button className="btn" title={blame.commit_msg} onClick={() => { setTool(null); const code = editor.current?.getModifiedEditor(); code?.setPosition({ lineNumber: range.start, column: 1 }); code?.revealLineInCenter(range.start); code?.focus() }}>{range.start}–{range.end} · {blame.author} · {blame.id.slice(0, 8)} · {blame.commit_msg.split('\n')[0]}</button></li>))}</ul></>}
       <button className="btn" onClick={() => setTool(null)}>Close</button>
     </dialog>}
     <div className={'review-side-head' + (unified || originalHidden ? ' unified' : '')}>{!unified && !originalHidden && <button className="review-file-comment-header" aria-label="File comments on original" disabled={file.nameA === 'File added'} title="File-level comments" onClick={() => commentCallback.current({ pane: 'original', line: 0, existing: true })}>{file.nameA}</button>}<button className="review-file-comment-header" aria-label="File comments on modified" disabled={file.nameB === 'File deleted'} title="File-level comments" onClick={() => commentCallback.current({ pane: 'modified', line: 0, existing: true })}>{file.nameB}</button></div>
