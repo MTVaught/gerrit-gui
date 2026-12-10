@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { DraftCommentInput } from '../shared/types.ts'
 
-test('review requests full context, preserves whitespace and pins both patch sets', async () => {
+test('review requests full context, intraline diffs, selected whitespace, and pins both patch sets', async () => {
   const urls: URL[] = []
   const g = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
     urls.push(new URL(url))
@@ -17,12 +17,19 @@ test('review requests full context, preserves whitespace and pins both patch set
   assert.equal((await g.diff(link, 'dir/a #%.ts')).content[0]!.ab!.length, 2)
   assert.equal(decodeURIComponent(urls[0]!.pathname), '/a/changes/42/revisions/5/files/dir/a #%.ts/diff')
   assert.equal(urls[0]!.searchParams.get('context'), 'ALL')
+  assert.equal(urls[0]!.searchParams.get('intraline'), 'true')
   assert.equal(urls[0]!.searchParams.get('whitespace'), 'IGNORE_NONE')
   assert.equal(urls[0]!.searchParams.get('base'), '2')
+  for (const mode of ['IGNORE_TRAILING', 'IGNORE_LEADING_AND_TRAILING', 'IGNORE_ALL'] as const) {
+    await g.diff(link, 'dir/a #%.ts', mode)
+    assert.equal(urls.at(-1)!.searchParams.get('intraline'), 'true')
+    assert.equal(urls.at(-1)!.searchParams.get('whitespace'), mode)
+  }
+  await assert.rejects(g.diff(link, 'dir/a #%.ts', 'INVALID' as never), /Invalid whitespace policy/)
   await g.files(42, 5)
-  assert.equal(urls[1]!.searchParams.has('base'), false)
+  assert.equal(urls.at(-1)!.searchParams.has('base'), false)
   await g.files(42, 5, 2)
-  assert.equal(urls[2]!.searchParams.get('base'), '2')
+  assert.equal(urls.at(-1)!.searchParams.get('base'), '2')
 })
 
 test('incomplete and binary diffs fail instead of pretending to show the whole file', async () => {

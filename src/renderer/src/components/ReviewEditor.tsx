@@ -35,7 +35,7 @@ import { commentSelection } from '../review-comments.ts'
 import type { ChangeLink, ReviewBlame, CommentRange } from '../../../shared/types.ts'
 import type { ReviewShortcut } from '../review-shortcuts.ts'
 import { hideOriginalPane } from '../review-pane-layout.ts'
-import { reviewLanguage, visibleRebaseRanges, type ReviewContents } from '../review.ts'
+import { reviewLanguage, visibleRebaseRanges, type ReviewContents, type ReviewFileDiff } from '../review.ts'
 import type { ReviewPreferences } from '../review-preferences.ts'
 import { reviewDiffFactory, configureReviewDiff } from '../review-diff-provider.ts'
 import { StandaloneServices } from 'monaco-editor/editor/standalone/browser/standaloneServices'
@@ -59,7 +59,7 @@ function exposeInlineZone(node: HTMLElement) {
   }
 }
 
-export interface LoadedReviewFile extends ReviewContents {
+export interface LoadedReviewFile extends Omit<ReviewContents, 'diff'> {
   comparison: string
   path: string
   loadMs: number
@@ -74,8 +74,10 @@ export interface ReviewEditorHandle { outline(): void; blame(): void; highlightC
 export interface EditorCommentLocation { pane: 'original' | 'modified'; line: number; range?: CommentRange; existing?: boolean }
 export interface ReviewEditorSession { editor: monaco.editor.IStandaloneDiffEditor | null; originalHidden?: boolean }
 
-export default function ReviewEditor({ file, link, preferences, theme, commentsVisible, onReady, onComment, markers, ref, session }: { theme: 'light' | 'dark'; link: ChangeLink; commentsVisible: boolean; markers: { range?: CommentRange; pane: 'original' | 'modified'; line: number; draft: boolean; unresolved: boolean }[]; onComment: (location: EditorCommentLocation) => void; file: LoadedReviewFile; preferences: ReviewPreferences; onReady: () => void; ref?: Ref<ReviewEditorHandle>; session: ReviewEditorSession }) {
+export default function ReviewEditor({ file, serverDiff, link, preferences, theme, commentsVisible, onReady, onComment, markers, ref, session }: { theme: 'light' | 'dark'; link: ChangeLink; commentsVisible: boolean; markers: { range?: CommentRange; pane: 'original' | 'modified'; line: number; draft: boolean; unresolved: boolean }[]; onComment: (location: EditorCommentLocation) => void; file: LoadedReviewFile; serverDiff: ReviewFileDiff; preferences: ReviewPreferences; onReady: () => void; ref?: Ref<ReviewEditorHandle>; session: ReviewEditorSession }) {
   useLayoutEffect(() => { monaco.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs') }, [theme])
+  const serverDiffRef = useRef(serverDiff)
+  serverDiffRef.current = serverDiff
   const [tool, setTool] = useState<'outline' | 'blame' | null>(null)
   const [showBlame, setShowBlame] = useState(false)
   const [blames, setBlames] = useState<ReviewBlame[] | null>(null)
@@ -145,7 +147,7 @@ export default function ReviewEditor({ file, link, preferences, theme, commentsV
     const language = reviewLanguage(file.path)
     const original = monaco.editor.createModel(file.original, language)
     const modified = monaco.editor.createModel(file.modified, language)
-    configureReviewDiff(original, preferences.ignoreWhitespace, file.diffBlocks)
+    configureReviewDiff(original, serverDiffRef.current)
     // Keep Monaco's divider ratio across file mounts, including loading gaps.
     const host = session.editor?.getContainerDomNode() ?? document.createElement('div')
     host.style.height = '100%'
@@ -167,6 +169,7 @@ export default function ReviewEditor({ file, link, preferences, theme, commentsV
       scrollbar: { vertical: 'visible', horizontal: 'visible', useShadows: false },
       ignoreTrimWhitespace: false,
       diffAlgorithm: 'advanced',
+      experimental: { showEmptyDecorations: false },
       maxFileSize: 0,
       maxComputationTime: 10000,
       fontSize: 13,
@@ -202,7 +205,7 @@ export default function ReviewEditor({ file, link, preferences, theme, commentsV
     ])
     const rebaseDecorations = [diff.getOriginalEditor(), diff.getModifiedEditor()].map(code => code.createDecorationsCollection())
     const updateRebase = () => {
-      const ranges = visibleRebaseRanges(file.rebaseChanges ?? [], diff.getLineChanges() ?? [])
+      const ranges = visibleRebaseRanges(serverDiffRef.current.rebaseChanges ?? [], diff.getLineChanges() ?? [])
       for (const [index, pane] of (['original', 'modified'] as const).entries()) {
         const kind = pane === 'original' ? 'removed' : 'added'
         rebaseDecorations[index]!.set(ranges.filter(range => range.pane === pane).map(range => ({
@@ -244,9 +247,13 @@ export default function ReviewEditor({ file, link, preferences, theme, commentsV
   }, [file])
 
   useEffect(() => {
+    const model = editor.current?.getOriginalEditor().getModel()
+    if (model) configureReviewDiff(model, serverDiff)
+  }, [serverDiff])
+
+  useEffect(() => {
     const diff = editor.current
     if (!diff) return
-    configureReviewDiff(diff.getOriginalEditor().getModel()!, preferences.ignoreWhitespace, file.diffBlocks)
     diff.updateOptions({
       fontSize: preferences.fontSize, lineHeight: Math.round(preferences.fontSize * 1.65),
       wordWrap: preferences.fitToScreen ? 'on' : 'wordWrapColumn', wordWrapColumn: preferences.diffWidth,

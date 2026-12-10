@@ -1,4 +1,5 @@
 import type { ReviewBlame, FixSuggestion, AccountInfo, ChangeInfo, ChangeLink, ReviewDiff, FileInfo, SuggestedReviewerInfo, ReviewComment, DraftCommentInput, SubmitReviewInput } from '../shared/types.ts'
+import { whitespaceOptions, type ReviewWhitespace } from '../shared/review-preferences.ts'
 import { changePath, validateServerUrl } from '../shared/url.ts'
 import { allowLocalTestHttp } from './transport-policy.ts'
 
@@ -6,6 +7,7 @@ const XSSI_PREFIX = ")]}'"
 // Gerrit copies older reviewed flags when a patch set has no review rows.
 // This reserved pseudo-path keeps an explicit empty state without marking a file.
 const UNREVIEWED_MARKER = '/GERRIT_GUI_UNREVIEWED'
+const VALID_WHITESPACE = new Set<string>(whitespaceOptions.map(([mode]) => mode))
 
 export class GerritError extends Error {
   status: number
@@ -136,9 +138,10 @@ export class GerritClient {
   }
 
   /** Full context means both sides are complete, including every unchanged line. */
-  async diff(link: ChangeLink, path: string): Promise<ReviewDiff> {
+  async diff(link: ChangeLink, path: string, whitespace: ReviewWhitespace = 'IGNORE_NONE'): Promise<ReviewDiff> {
     if (!Number.isInteger(link.patchSet) || link.patchSet! < 1) throw new Error('A patch set is required for local review')
-    const query = new URLSearchParams({ context: 'ALL', whitespace: 'IGNORE_NONE' })
+    if (!VALID_WHITESPACE.has(whitespace)) throw new Error(`Invalid whitespace policy: ${String(whitespace)}`)
+    const query = new URLSearchParams({ context: 'ALL', intraline: 'true', whitespace })
     if (link.basePatchSet !== undefined) query.set('base', String(link.basePatchSet))
     const diff = await this.req<ReviewDiff>('GET', `/changes/${link.id}/revisions/${link.patchSet}/files/${encodeURIComponent(path)}/diff`, undefined, query)
     if (diff.binary) throw new Error('Binary files cannot be displayed in local review. Open this change in Gerrit.')

@@ -291,11 +291,26 @@ export type NativeReviewRequest = { requestId: number } & (
 /** How the macOS menu bar item shows the per-category action counts. */
 export type BadgeStyle = 'color' | 'glyph'
 
+export type DiffIntralineSpan = [number, number]
+
+export interface ReviewDiffChunk {
+  ab?: string[]
+  a?: string[]
+  b?: string[]
+  /** Lines considered equal under the requested whitespace policy, retaining both sides' original text. */
+  common?: boolean
+  edit_a?: DiffIntralineSpan[]
+  edit_b?: DiffIntralineSpan[]
+  skip?: number
+  due_to_rebase?: boolean
+}
+
 export interface ReviewDiff {
   meta_a?: { name: string; lines: number }
   meta_b?: { name: string; lines: number }
   binary?: boolean
-  content: { ab?: string[]; a?: string[]; b?: string[]; skip?: number; due_to_rebase?: boolean }[]
+  intraline_status?: 'OK' | 'TIMEOUT' | 'FAILURE'
+  content: ReviewDiffChunk[]
 }
 
 export type TrayClickAction = 'menu' | 'my-reviews'
