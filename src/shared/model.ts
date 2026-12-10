@@ -198,6 +198,10 @@ export function hasTag(change: ChangeInfo, tag: string): boolean {
   return change.hashtags?.includes(tag) ?? false
 }
 
+export function isPriority(change: ChangeInfo): boolean {
+  return change.status !== 'MERGED' && hasTag(change, PRIORITY_TAG)
+}
+
 /** The `merger:` hashtags on a change, as written; usually none or one. */
 export function mergerTags(change: ChangeInfo): string[] {
   return (change.hashtags ?? []).filter((t) => t.startsWith(MERGER_TAG_PREFIX) && t.length > MERGER_TAG_PREFIX.length)
@@ -1391,7 +1395,7 @@ function inScope(v: ChangeView, scope: AuthorScope): boolean {
 }
 
 export function matchesFilter(v: ChangeView, f: ViewFilter): boolean {
-  if (f.priorityOnly && !hasTag(v.change, PRIORITY_TAG)) return false
+  if (f.priorityOnly && !isPriority(v.change)) return false
   const q = f.search.trim().toLowerCase()
   if (q && !v.change.subject.toLowerCase().includes(q)
     && String(v.change._number) !== q.replace(/^#/, '')
