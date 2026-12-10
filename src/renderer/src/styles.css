@@ -96,6 +96,10 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 @keyframes spin { to { transform: rotate(360deg); } }
 .btn.active { border-color: var(--accent); color: var(--accent); }
 .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.btn.danger { background: var(--badge-red); color: #fff; border-color: var(--badge-red); }
+.btn.danger:hover:not(:disabled) { filter: brightness(0.92); border-color: var(--badge-red); }
+.btn.danger-text { color: var(--neg); }
+.btn.danger-text:hover:not(:disabled) { border-color: var(--neg); background: var(--neg-bg); }
 .link { background: none; border: none; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
 .link:hover { text-decoration: underline; color: var(--accent); }
 .muted { color: var(--muted); }
@@ -438,7 +442,11 @@ mark { background: var(--warn-bg); color: inherit; border-radius: 2px; padding: 
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
 .menu-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 6px 10px 6px 24px; border: none; border-radius: 5px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; position: relative; }
 .menu-item span { white-space: nowrap; }
-.menu-item:hover { background: var(--panel); }
+.menu-item:hover:not(:disabled) { background: var(--panel); }
+.menu-item:disabled { opacity: 0.5; cursor: default; }
+.menu-item.danger { color: var(--neg); }
+.menu-item.danger .muted { color: inherit; opacity: 0.75; }
+.menu-item.danger:hover:not(:disabled) { background: var(--neg-bg); }
 .menu-item.selected { font-weight: 600; }
 .menu-item.selected::before { content: '\2713'; position: absolute; left: 8px; color: var(--accent); }
 /* Owner's flags menu: the subtle button in the last column opens the WIP and private toggles. */
@@ -938,6 +946,17 @@ mark { background: var(--warn-bg); color: inherit; border-radius: 2px; padding: 
 .status-icon { display: inline-flex; vertical-align: middle; }
 .ledger tr.mem td.c > .step { width: 16px; height: 16px; font-size: 10px; margin-right: 6px; vertical-align: -3px; }
 .ledger tr.mem.seq td.c > .t { max-width: calc(100% - 22px); }
+
+/* Modal confirmation for destructive dashboard actions (e.g. abandoning a review). */
+.confirm-dialog { width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); box-shadow: 0 12px 32px #0004; }
+.confirm-dialog::backdrop { background: #0006; }
+.confirm-dialog h2 { margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--border); font-size: 17px; }
+.confirm-dialog-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.confirm-dialog-body p { margin: 0; }
+.confirm-subject { font-weight: 600; overflow-wrap: anywhere; }
+.confirm-message { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; margin-top: 4px; }
+.confirm-message textarea { font: inherit; font-weight: 400; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; resize: vertical; width: 100%; }
+.confirm-dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px; border-top: 1px solid var(--border); }
 
 /* A hidden original pane must not expose its text, controls, or divider. */
 .review-original-hidden .original-in-monaco-diff-editor,

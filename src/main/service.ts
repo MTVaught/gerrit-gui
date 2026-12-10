@@ -260,6 +260,9 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
             await g.setPrivate(action.id, action.private)
             if (action.private) await g.setHashtags(action.id, [], [SEQUENCE_TAG])
             return
+          case 'abandon':
+            await g.abandon(action.id, action.message)
+            return
           case 'hashtag':
             if (action.add?.includes(SEQUENCE_TAG) && (await g.change(action.id)).is_private) {
               throw new Error('Private changes cannot be added to a sequence. Make the change public first.')

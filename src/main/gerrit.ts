@@ -215,6 +215,11 @@ export class GerritClient {
     return this.req<void>('POST', `/changes/${id}/${isPrivate ? 'private' : 'private.delete'}`, {})
   }
 
+  /** Abandon an open change in Gerrit, with an optional reason message. */
+  abandon(id: number, message?: string) {
+    return this.req<ChangeInfo>('POST', `/changes/${id}/abandon`, message ? { message } : {})
+  }
+
   vote(id: number, label: string, value: number, message?: string) {
     return this.req<unknown>('POST', `/changes/${id}/revisions/current/review`, {
       labels: { [label]: value },
