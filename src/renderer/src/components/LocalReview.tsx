@@ -8,7 +8,7 @@ import { DiffThemeWriter } from '../diff-theme-writer.ts'
 import { PreferenceState } from '../preference-state.ts'
 import { ReviewedFilesState } from '../reviewed-files.ts'
 import { api } from '../api.ts'
-import { diffContents } from '../review.ts'
+import { diffContents, type ReviewFileDiff } from '../review.ts'
 import { reviewShortcut, REVIEW_SHORTCUT_HELP } from '../review-shortcuts.ts'
 import type { ReviewEditorHandle, LoadedReviewFile, ReviewEditorSession } from './ReviewEditor.tsx'
 import type { CreateInlineCommentHost } from './InlineReviewComment.tsx'
@@ -48,6 +48,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
   }, [initialLink.id])
   const [patchSetError, setPatchSetError] = useState('')
   const [preferences, setPreferences] = useState(loadReviewPreferences)
+  const [preferencesReady, setPreferencesReady] = useState(!api.getReviewPreferences)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [preferenceErrors, setPreferenceErrors] = useState<ReviewPreferenceErrors>({})
   const confirmedPreferences = useRef(preferences)
@@ -65,6 +66,8 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
     const off = api.onReviewPreferencesChanged?.(accept)
     void api.getReviewPreferences(loadReviewPreferences()).then(accept).catch(error => {
       if (active) setPreferenceErrors(current => ({ ...current, context: `Could not load preferences: ${error.message}` }))
+    }).finally(() => {
+      if (active) setPreferencesReady(true)
     })
     return () => { active = false; off?.() }
   }, [])
@@ -149,10 +152,16 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
   const [files, setFiles] = useState<Record<string, FileInfo> | null>(null)
   const [path, setPath] = useState('')
   const [loaded, setLoaded] = useState<LoadedReviewFile | null>(null)
+  const [loadedDiff, setLoadedDiff] = useState<{ fileKey: string; diff: ReviewFileDiff } | null>(null)
+  const displayedFileKey = useRef<string | null>(null)
+  displayedFileKey.current = loaded && loadedDiff?.fileKey === `${loaded.comparison}:${loaded.path}` ? loadedDiff.fileKey : null
   const [error, setError] = useState('')
+  const [whitespaceError, setWhitespaceError] = useState<{ fileKey: string; message: string } | null>(null)
   const [retry, setRetry] = useState(0)
-  // Session-only cache: changing files never fetches a file already opened here.
-  const cache = useRef(new Map<string, LoadedReviewFile>())
+  const [diffRetry, setDiffRetry] = useState(0)
+  // Session-only caches: file models/view state per comparison+path, server diffs per comparison+path+whitespace.
+  const fileCache = useRef(new Map<string, LoadedReviewFile>())
+  const diffCache = useRef(new Map<string, ReviewFileDiff>())
   useEffect(() => {
     const elements = [document.documentElement, document.body]
     const overflow = elements.map((el) => el.style.overflow)
@@ -179,6 +188,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
     let active = true
     setFiles(null)
     setLoaded(null)
+    setLoadedDiff(null)
     setError('')
     const cached = fileLists.current.get(comparison)
     void (cached ? Promise.resolve(cached) : api.reviewFiles(link)).then((result) => {
@@ -192,25 +202,67 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
   }, [link, retry])
   useEffect(() => {
     let active = true
-    setLoaded(null)
-    if (!path || !files || filesComparison !== comparison) return
+    if (!path || !files || filesComparison !== comparison || !preferencesReady) {
+      setLoaded(null)
+      setLoadedDiff(null)
+      setWhitespaceError(null)
+      return
+    }
     setError('')
-    const fileKey = `${comparison}:${path}`
-    const cached = cache.current.get(fileKey)
-    if (cached) { setLoaded(cached); return }
-    if (files?.[path]?.binary) { setError('Binary files cannot be displayed here. Open in Gerrit to review this file.'); return }
+    setWhitespaceError(null)
+    const key = `${comparison}:${path}`
+    const diffKey = `${key}:${preferences.ignoreWhitespace}`
+    const existingFile = fileCache.current.get(key)
+    const cachedDiff = diffCache.current.get(diffKey)
+    if (existingFile && cachedDiff) {
+      setLoaded(existingFile)
+      setLoadedDiff({ fileKey: key, diff: cachedDiff })
+      return
+    }
+    if (files?.[path]?.binary) {
+      setLoaded(null)
+      setLoadedDiff(null)
+      setError('Binary files cannot be displayed here. Open in Gerrit to review this file.')
+      return
+    }
+    // Keep the open editor mounted only when fetching another whitespace policy for the currently displayed file.
+    const keepDisplayed = Boolean(existingFile && displayedFileKey.current === key)
+    if (!keepDisplayed) {
+      setLoaded(null)
+      setLoadedDiff(null)
+    }
     const start = performance.now()
-    void api.reviewDiff(link, path).then((diff) => {
+    void api.reviewDiff(link, path, preferences.ignoreWhitespace).then((diff) => {
       if (!active) return
       const received = performance.now()
       const contents = diffContents(diff)
-      const file: LoadedReviewFile = { ...contents, path, loadMs: received - start, prepareMs: performance.now() - received,
-        comparison, nameA: diff.meta_a?.name ?? 'File added', nameB: diff.meta_b?.name ?? 'File deleted' }
-      cache.current.set(fileKey, file)
+      diffCache.current.set(diffKey, contents.diff)
+      const file = fileCache.current.get(key) ?? {
+        original: contents.original,
+        modified: contents.modified,
+        originalLines: contents.originalLines,
+        modifiedLines: contents.modifiedLines,
+        path,
+        loadMs: received - start,
+        prepareMs: performance.now() - received,
+        comparison,
+        nameA: diff.meta_a?.name ?? 'File added',
+        nameB: diff.meta_b?.name ?? 'File deleted',
+      }
+      fileCache.current.set(key, file)
       setLoaded(file)
-    }).catch((e: Error) => { if (active) setError(e.message) })
+      setLoadedDiff({ fileKey: key, diff: contents.diff })
+    }).catch((e: Error) => {
+      if (!active) return
+      if (keepDisplayed) {
+        const message = `Could not load diff for this whitespace setting: ${e.message}`
+        setWhitespaceError({ fileKey: key, message })
+      } else {
+        setError(e.message)
+      }
+    })
     return () => { active = false }
-  }, [link, path, files, filesComparison, retry])
+  }, [link, path, files, filesComparison, preferences.ignoreWhitespace, preferencesReady, retry, diffRetry])
   const discussionComments = [...(discussion?.comments ?? []), ...(discussion?.drafts ?? [])]
   const markers = discussionComments.flatMap(comment => {
     if (!comment.line && !comment.range) return []
@@ -367,15 +419,16 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
           setLink({ ...link, patchSet, basePatchSet: link.basePatchSet === patchSet ? undefined : link.basePatchSet })
         }}>{(patchSets ?? [link.patchSet!]).map((n) => <option key={n} value={n}>Patch set {n}</option>)}</select></label>
         {patchSetError && <span role="alert" className="error">Could not load patch sets: {patchSetError}</span>}
-        {loaded?.comparison === comparison && loaded.path === path && <label className="reviewed-file"><input type="checkbox" aria-label="File reviewed" checked={isReviewed} disabled={blocked || resetting || !reviewed || reviewedState.pending.has(path)} aria-busy={resetting || reviewedState.pending.has(path)} onChange={(e) => void markReviewed(e.target.checked)} />Reviewed</label>}
+        {loaded?.comparison === comparison && loaded.path === path && loadedDiff?.fileKey === fileKey && <label className="reviewed-file"><input type="checkbox" aria-label="File reviewed" checked={isReviewed} disabled={blocked || resetting || !reviewed || reviewedState.pending.has(path)} aria-busy={resetting || reviewedState.pending.has(path)} onChange={(e) => void markReviewed(e.target.checked)} />Reviewed</label>}
       </div>
+      {whitespaceError?.fileKey === fileKey && <div className="review-flag-error" role="alert">{whitespaceError.message} <button className="btn" onClick={() => setDiffRetry(value => value + 1)}>Retry</button></div>}
       {reviewedError && <div className="review-flag-error" role="alert">Reviewed flag: {reviewedError} <button className="btn" disabled={resetting} onClick={() => { reviewedState.clearWriteErrors(); if (resetVisit.current !== fileKey) autoMarkedVisit.current = ''; setReviewedRetry((n) => n + 1) }}>Retry</button></div>}
       {mappingError && <div className="review-flag-error" role="alert">Could not place older comments: {mappingError} <button className="btn" onClick={() => { positionCache.current.delete(comparison); setMappingRetry(value => value + 1) }}>Retry</button></div>}
       {updateNotice && <div className="review-comment-notice" role="status">{updateNotice} <button className="btn" disabled={resetting} onClick={() => { if (reviewedState.resetting) return; setLink(current => ({ ...current, patchSet: Math.max(...(patchSets ?? [current.patchSet!])), basePatchSet: undefined })); setUpdateNotice('') }}>Open latest patch set</button><button className="btn" onClick={() => setUpdateNotice('')}>Dismiss</button></div>}
       <div className="local-review-body">
         <ReviewFileList positions={positions} files={files ?? {}} discussion={discussion} ref={fileList} paths={paths} selected={path} reviewed={reviewed} pending={reviewedState.pending} blocked={blocked} resetting={resetting} resetDisabled={!discussion || discussion.readOnly || !reviewedState.statusReady || pendingMarks.current.size > 0} onReset={() => void markAllUnreviewed()} onOpen={setPath} onReviewed={(file, done) => void markReviewed(done, file)} />
         <main className="review-file">
-        <ReviewComments blocked={blocked} ref={comments} positions={positions} controls={commentControls} createInlineHost={createInlineHost} hasEditor={Boolean(loaded && loaded.path === path && loaded.comparison === comparison)} onMutate={onMutate} onDiscussion={setDiscussion} onRefresh={() => { void api.reviewPatchSets(link.id).then(sets => { setPatchSets(sets); if (Math.max(...sets) > link.patchSet!) setUpdateNotice(`New patch set ${Math.max(...sets)} available.`) }).catch(e => setPatchSetError(e.message)); positionCache.current.clear(); setMappingRetry(value => value + 1) }} onHighlight={comment => { if (!comment) { editor.current?.highlightComment(null); return }; const mapped = displayCommentAnchor(link, path, loaded?.nameA ?? path, comment, positions, discussionComments); if (mapped) { const pane = commentPane(link, path, loaded?.nameA ?? path, { ...mapped, patch_set: mapped.patchSet, id: comment.id, updated: '' }); if (pane) editor.current?.highlightComment({ pane, line: mapped.line ?? mapped.range?.end_line ?? 1, range: mapped.range }) } }} link={link} path={path} originalPath={loaded?.nameA} visible={commentsOpen} onOpen={() => setCommentsOpen(true)} onHide={() => setCommentsOpen(false)} onReveal={(comment, original, preserveScroll) => {
+        <ReviewComments blocked={blocked} ref={comments} positions={positions} controls={commentControls} createInlineHost={createInlineHost} hasEditor={Boolean(loaded && loaded.path === path && loaded.comparison === comparison && loadedDiff?.fileKey === fileKey)} onMutate={onMutate} onDiscussion={setDiscussion} onRefresh={() => { void api.reviewPatchSets(link.id).then(sets => { setPatchSets(sets); if (Math.max(...sets) > link.patchSet!) setUpdateNotice(`New patch set ${Math.max(...sets)} available.`) }).catch(e => setPatchSetError(e.message)); positionCache.current.clear(); setMappingRetry(value => value + 1) }} onHighlight={comment => { if (!comment) { editor.current?.highlightComment(null); return }; const mapped = displayCommentAnchor(link, path, loaded?.nameA ?? path, comment, positions, discussionComments); if (mapped) { const pane = commentPane(link, path, loaded?.nameA ?? path, { ...mapped, patch_set: mapped.patchSet, id: comment.id, updated: '' }); if (pane) editor.current?.highlightComment({ pane, line: mapped.line ?? mapped.range?.end_line ?? 1, range: mapped.range }) } }} link={link} path={path} originalPath={loaded?.nameA} visible={commentsOpen} onOpen={() => setCommentsOpen(true)} onHide={() => setCommentsOpen(false)} onReveal={(comment, original, preserveScroll) => {
           if (reviewedState.resetting) return
           if (comment.path === '/PATCHSET_LEVEL') return
           const display = original ? null : displayCommentAnchor(link, path, loaded?.nameA ?? path, comment, positions, discussionComments)
@@ -391,7 +444,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
           }
         }} />
           {error ? <div className="review-message" role="alert">{error}<p><button className="btn" onClick={() => { fileLists.current.delete(comparison); setRetry((v) => v + 1) }}>Retry</button></p></div>
-            : loaded && loaded.path === path && loaded.comparison === comparison ? <Suspense fallback={<p className="review-message" role="status">Opening review editor…</p>}><ReviewEditor theme={reviewTheme} ref={editor} session={editorSession.current} key={fileKey} file={loaded} link={link} preferences={preferences} commentsVisible={commentsOpen} markers={markers} onComment={position => { const anchor = commentAnchor(link, path, loaded.nameA, position.pane, position.line, position.range); if (position.existing) comments.current?.openAt(anchor); else comments.current?.compose(anchor) }} onReady={() => {
+            : loaded && loaded.path === path && loaded.comparison === comparison && loadedDiff?.fileKey === fileKey ? <Suspense fallback={<p className="review-message" role="status">Opening review editor…</p>}><ReviewEditor theme={reviewTheme} ref={editor} session={editorSession.current} key={fileKey} file={loaded} serverDiff={loadedDiff.diff} link={link} preferences={preferences} commentsVisible={commentsOpen} markers={markers} onComment={position => { const anchor = commentAnchor(link, path, loaded.nameA, position.pane, position.line, position.range); if (position.existing) comments.current?.openAt(anchor); else comments.current?.compose(anchor) }} onReady={() => {
               setReadyFile(fileKey); setEditorGeneration(generation => generation + 1)
               const comment = pendingComment.current
               if (comment && comment.patch_set === link.patchSet && comment.path === path) { editor.current?.revealComment(comment.side === 'PARENT' ? 'original' : 'modified', comment.line ?? comment.range?.end_line ?? 1); pendingComment.current = null }
@@ -400,7 +453,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
         </main>
 
       </div>
-      {preferencesOpen && <DiffPreferences diffTheme={requestedTheme ?? diffTheme} preferences={preferences} errors={preferenceErrors} onChange={changePreference} onThemeChange={value => {
+      {preferencesOpen && <DiffPreferences diffTheme={requestedTheme ?? diffTheme} preferences={preferences} errors={whitespaceError?.fileKey === fileKey && !preferenceErrors.ignoreWhitespace ? { ...preferenceErrors, ignoreWhitespace: whitespaceError.message } : preferenceErrors} onChange={changePreference} onThemeChange={value => {
         setRequestedTheme(value)
         setPreferenceErrors(current => ({ ...current, diffTheme: undefined }))
         void themeWriter.current!.change(value)

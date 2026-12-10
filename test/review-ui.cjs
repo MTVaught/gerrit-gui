@@ -232,7 +232,7 @@ app.whenReady().then(async () => {
   await until(`Boolean(document.querySelector('.review-visible-tab'))`, 'visible tab marker')
   await press('N')
   assert.ok(await activeLine() > 10, 'Ignore All skips the whitespace-only chunk')
-  assert.equal((await run('window.api.fixtureStats()')).requests, requestCountBeforePreferences, 'preferences are entirely local')
+  assert.equal((await run('window.api.fixtureStats()')).requests, requestCountBeforePreferences + 1, 'only Ignore Whitespace fetches a new Gerrit diff; all other preferences are local')
   // Test both selectors, source identity, and comparison-scoped session caching.
   async function comparisonSelect(label, value) {
     await run(`(() => {const el=document.querySelector('select[aria-label="${label}"]');el.value=${JSON.stringify(String(value))};el.dispatchEvent(new Event('change',{bubbles:true}));})()`)
@@ -244,7 +244,7 @@ app.whenReady().then(async () => {
   await until(`document.querySelector('${selector} .view-lines')?.textContent.replaceAll('\u00a0',' ').includes('Comparing 2 to patch set 3')`, 'new base content')
   await screenshot('patch-set-comparison')
   await comparisonSelect('Base patch set', 'base')
-  assert.equal((await run('window.api.fixtureStats()')).requests, 3, 'returning to old comparison is cached')
+  assert.equal((await run('window.api.fixtureStats()')).requests, requestCountBeforePreferences + 2, 'returning to old comparison is cached')
   await until(`document.querySelector('${selector} .view-lines')?.textContent.replaceAll('\u00a0',' ').includes('Comparing base to patch set 3')`, 'cached comparison identity')
   await comparisonSelect('Compared patch set', 2)
   await until(`document.querySelector('${selector} .view-lines')?.textContent.replaceAll('\u00a0',' ').includes('Comparing base to patch set 2')`, 'new target content')
@@ -297,7 +297,7 @@ app.whenReady().then(async () => {
   await click('.review-files-filter input')
   assert.equal(await run(`document.querySelectorAll('[data-review-path]').length`), 2, 'all-files view restores reviewed entries')
   const requests = await run('window.api.fixtureStats()')
-  assert.equal(requests.requests, 4, 'two original files plus two new comparisons; all other navigation and preferences remain local')
+  assert.equal(requests.requests, 5, 'two original files, one Ignore All whitespace diff, plus two new comparisons; all other navigation and preferences remain local')
   const rendered = await run(`document.querySelectorAll('.review-editor .view-line').length`)
   assert.ok(rendered < 300, 'the DOM remains bounded for 100k lines')
   await run(`document.querySelector('${selector} .native-edit-context, ${selector} .inputarea').focus()`); await press(','); await until(`Boolean(document.querySelector('.review-preferences[open]'))`, 'preferences shortcut'); await press('Escape')

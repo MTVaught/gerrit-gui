@@ -1,6 +1,6 @@
 // What the UI can call. Implemented by the Electron preload
 // (IPC to the main process) and by renderer/src/api.ts in browser mode (HTTP).
-import type { ReviewPreferences } from './review-preferences.ts'
+import type { ReviewPreferences, ReviewWhitespace } from './review-preferences.ts'
 import type {
   AccountInfo,
   AppWindowContext,
@@ -50,7 +50,7 @@ export interface Api {
   previewReviewFix(id: number, patchSet: number, fix: FixSuggestion): Promise<Record<string, ReviewDiff>>
   applyProvidedReviewFix(id: number, patchSet: number, fix: FixSuggestion): Promise<void>
   reviewFiles(link: ChangeLink): Promise<Record<string, FileInfo>>
-  reviewDiff(link: ChangeLink, path: string): Promise<ReviewDiff>
+  reviewDiff(link: ChangeLink, path: string, whitespace?: ReviewWhitespace): Promise<ReviewDiff>
   reviewPatchSets(id: number): Promise<number[]>
   reviewReviewedFiles(link: ChangeLink): Promise<string[]>
   setReviewFileReviewed(link: ChangeLink, path: string, reviewed: boolean): Promise<void>

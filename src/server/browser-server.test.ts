@@ -22,6 +22,9 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }, approved
   await store.save({ ...await store.getStatus(), serverUrl: 'https://dummy-gerrit.invalid', username: 'audit-dummy', password: 'audit-dummy-password', projects: [], teams: [] })
   const service = createService(store, async (url) => {
     outbound.push(String(url))
+    if (String(url).includes('/diff?')) {
+      return new Response(")]}'\n" + JSON.stringify({ intraline_status: 'OK', content: [{ ab: ['ok'] }] }))
+    }
     return new Response(")]}'\n" + JSON.stringify({ _account_id: 1, username: 'audit-dummy' }))
   })
   const { server, launchUrl } = createBrowserServer(service, approvedOrigin)
@@ -217,4 +220,23 @@ test('removed account diff preference methods cannot be called over the browser 
     assert.equal(response.status, 404)
   }
   assert.deepEqual(f.outbound, [])
+})
+
+test('reviewDiff forwards intraline and whitespace policy and rejects invalid whitespace over the browser API', async t => {
+  const f = await fixture(t)
+  const Cookie = await f.login()
+  const link = { id: 42, project: 'demo', patchSet: 3 }
+  const ok = await f.request('reviewDiff', JSON.stringify([link, 'src/app.ts', 'IGNORE_ALL']), { Cookie })
+  assert.equal(ok.status, 200)
+  const url = new URL(f.outbound[0]!)
+  assert.equal(url.searchParams.get('context'), 'ALL')
+  assert.equal(url.searchParams.get('intraline'), 'true')
+  assert.equal(url.searchParams.get('whitespace'), 'IGNORE_ALL')
+
+  for (const invalid of ['', 'IGNORE_UNKNOWN']) {
+    const bad = await f.request('reviewDiff', JSON.stringify([link, 'src/app.ts', invalid]), { Cookie })
+    assert.equal(bad.status, 500)
+    assert.match(bad.body, /Invalid whitespace policy/)
+  }
+  assert.equal(f.outbound.length, 1, 'invalid whitespace fails before hitting Gerrit')
 })
