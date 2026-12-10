@@ -8,7 +8,7 @@
 #
 # With sign: true the macOS build is signed with the Developer ID certificate
 # in CSC_LINK and notarized with the App Store Connect API key in
-# APPLE_API_KEY, and the caller must pass secrets: inherit. Linux and Windows
+# APPLE_API_KEY, which the caller passes explicitly. Linux and Windows
 # builds are never signed.
 name: Build
 
@@ -23,6 +23,17 @@ on:
         description: Sign and notarize the macOS build (needs the Apple secrets)
         type: boolean
         default: false
+    secrets:
+      CSC_LINK:
+        required: false
+      CSC_KEY_PASSWORD:
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
 
 permissions:
   contents: read
@@ -39,9 +50,10 @@ jobs:
             platform: mac
           - os: windows-latest
             platform: win
-    # Run unsigned CI on Intel and package both x64 and arm64 from package.json.
+    # Use Intel for CI and signed releases because ARM64 jobs can time out
+    # waiting for a runner. package.json still builds both x64 and arm64.
     # Keep the matrix value for the existing required check and artifact names.
-    runs-on: ${{ !inputs.sign && matrix.platform == 'mac' && 'macos-26-intel' || matrix.os }}
+    runs-on: ${{ matrix.platform == 'mac' && 'macos-26-intel' || matrix.os }}
     # Git Bash on Windows too. PowerShell splits an argument such as
     # -c.extraMetadata.version=1.2.3 at the dot, which broke the Package step.
     defaults:
@@ -52,7 +64,7 @@ jobs:
 
       - run: corepack enable
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -87,8 +99,19 @@ jobs:
       # looking for a signing identity on the macOS runner, and with no Apple
       # credentials in the environment it also skips notarization.
       - name: Package
-        run: pnpm dist --${{ matrix.platform }} --publish never --config.extraMetadata.version=${{ inputs.version }}
+        run: |
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          if pnpm dist "--$PLATFORM" --publish never "--config.extraMetadata.version=$VERSION" 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          if grep -Fq 'A required agreement is missing or has expired' "$log"; then
+            echo '::error::Ask the Apple Developer Account Holder to check the outstanding agreements, then rerun the macOS job.'
+          fi
+          exit 1
         env:
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ inputs.version }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ inputs.sign && 'true' || 'false' }}
           CSC_LINK: ${{ inputs.sign && matrix.platform == 'mac' && secrets.CSC_LINK || '' }}
           CSC_KEY_PASSWORD: ${{ inputs.sign && matrix.platform == 'mac' && secrets.CSC_KEY_PASSWORD || '' }}
@@ -111,7 +134,10 @@ jobs:
       # must be there. A missing blockmap or manifest would otherwise publish
       # and break updates for one platform.
       - name: Check release files
-        run: scripts/check-release-assets.sh '${{ inputs.version }}' dist ${{ matrix.platform }}
+        env:
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/check-release-assets.sh "$VERSION" dist "$PLATFORM"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

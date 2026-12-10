@@ -74,3 +74,8 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 echo "all ${#expected[@]} release files present in $dir for: ${platforms[*]}"
+
+# CI and Release both run the exact check on the combined artifacts.
+if [ "$exact" = true ]; then
+  ruby "$(dirname "$0")/check-update-manifests.rb" "$version" "$dir" "${platforms[@]}"
+fi

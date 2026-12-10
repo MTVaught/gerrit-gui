@@ -1,18 +1,9 @@
-# Turns a silent skip into a visible failure. GitHub runs no pull_request
-# workflow on a pull request that has a merge conflict, so the CI workflow
-# just does not appear and the pull request looks untested rather than
-# broken. pull_request_target has no such rule: it runs from the base branch
-# and never needs the merge commit, so it fires on a conflicted pull request
-# too. This job only reads the pull request through the API. It never checks
-# out or runs code from the pull request, which is what makes
-# pull_request_target safe to use here. The pull_request run reports the
-# required check on the test merge commit when the pull request merges cleanly.
+# The main ruleset requires the conflict job on the test merge commit.
+# GitHub blocks merges with conflicts before it can create that commit.
 name: Merge check
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
-  pull_request_target:
     types: [opened, reopened, synchronize]
 
 permissions:
@@ -20,7 +11,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: merge-check-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  group: merge-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

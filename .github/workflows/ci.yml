@@ -7,7 +7,7 @@
 #   checks       - typecheck, unit tests, electron-vite build, the integration
 #                  test against a real Gerrit 3.11 in a service container, and
 #                  lint of the workflows and release scripts.
-#   version      - the package.json version, so the build runs with an explicit
+#   version      - the next stable version, so the build runs with an explicit
 #                  version like the Release workflow does. (No pull-request
 #                  suffix: electron-builder turns a prerelease part into an
 #                  update channel and renames the latest*.yml manifests.)
@@ -17,13 +17,19 @@
 #                  it would talk to GitHub: download the artifacts, check the
 #                  file set and run the publish script with DRY_RUN=true.
 #
-# GitHub does not run this workflow on a pull request with a merge conflict;
-# merge-check.yml reports that case as a failure.
+# The weekly run checks compatibility with a supported Gerrit release.
 name: CI
 
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      supported-gerrit:
+        description: Run the compatibility checks against Gerrit 3.15
+        type: boolean
+        default: false
+  schedule:
+    - cron: '27 11 * * 1'
 
 permissions:
   contents: read
@@ -41,7 +47,7 @@ jobs:
       # image defaults to DEVELOPMENT_BECOME_ANY_ACCOUNT, which the seed
       # script needs to create users and set HTTP passwords.
       gerrit:
-        image: gerritcodereview/gerrit:3.11.2
+        image: ${{ (github.event_name == 'schedule' || inputs.supported-gerrit) && 'gerritcodereview/gerrit:3.15.0' || 'gerritcodereview/gerrit:3.11.2' }}
         ports:
           - 8080:8080
     steps:
@@ -55,10 +61,12 @@ jobs:
         run: shellcheck -S warning scripts/*.sh test/*.sh
       - name: Test version picking
         run: test/pick-version.test.sh
+      - name: Test release safeguards
+        run: test/release-safeguards.test.sh
 
       - run: corepack enable
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -91,13 +99,17 @@ jobs:
           GERRIT_GUI_ALLOW_LOCAL_TEST_HTTP: '1'
 
   version:
+    if: github.event_name != 'schedule' && !inputs.supported-gerrit
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.pick.outputs.version }}
+      tag: ${{ steps.pick.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: pick
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+        run: scripts/pick-version.sh stable >> "$GITHUB_OUTPUT"
 
   build:
     needs: [checks, version]
@@ -123,7 +135,9 @@ jobs:
           merge-multiple: true
 
       - name: Check release files
-        run: scripts/check-release-assets.sh --exact '${{ needs.version.outputs.version }}' artifacts
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/check-release-assets.sh --exact "$VERSION" artifacts
 
       - name: Publish release (dry run)
         run: scripts/publish-release.sh
@@ -131,7 +145,7 @@ jobs:
           DRY_RUN: 'true'
           GH_TOKEN: none
           GH_REPO: ${{ github.repository }}
-          TAG: v${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
           TARGET: ${{ github.sha }}
           ASSETS_DIR: artifacts
           KEEP_DRAFT: 'true'
