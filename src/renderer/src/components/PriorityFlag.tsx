@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { PRIORITY_TAG } from '../../../shared/constants.ts'
-import { hasTag } from '../../../shared/model.ts'
+import { isPriority } from '../../../shared/model.ts'
 import type { ChangeAction, ChangeInfo } from '../../../shared/types.ts'
 import { FlagIcon } from './Icons.tsx'
 import { TooltipButton } from './Tooltip.tsx'
@@ -11,7 +11,8 @@ export function PriorityFlag({ change, onAct, compact = false }: {
   compact?: boolean
 }) {
   const [busy, setBusy] = useState(false)
-  const priority = hasTag(change, PRIORITY_TAG)
+  if (change.status === 'MERGED') return null
+  const priority = isPriority(change)
   const label = priority ? `Clear priority on #${change._number}` : `Mark #${change._number} as priority`
   return (
     <TooltipButton

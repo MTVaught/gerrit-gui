@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { AccountInfo, ChangeAction, ChangeView, TabId } from '../../../shared/types.ts'
-import { PRIORITY_TAG } from '../../../shared/constants.ts'
 import {
   AUTHOR_SCOPES,
   DEFAULT_SORT,
@@ -13,9 +12,9 @@ import {
   filterViews,
   groupByChangeId,
   groupsFor,
-  hasTag,
   isExternalReview,
   isFilterActive,
+  isPriority,
   relatedSetOf,
   sequenceCandidates,
   sequenceCards,
@@ -191,7 +190,7 @@ export function Board(props: {
   const all = groupsFor(props.tab, props.views, team ? props.teamPick : undefined)
   const groups = all.map((g) => ({ ...g, items: filterViews(g.items, props.filter) })).filter((g) => g.items.length > 0)
   const candidates = groups.flatMap((g) => g.items)
-  const priorityViews = sortViews(candidates.filter((v) => hasTag(v.change, PRIORITY_TAG)), props.sort)
+  const priorityViews = sortViews(candidates.filter((v) => isPriority(v.change)), props.sort)
   const promoted = new Set(priorityViews.map((v) => v.change._number))
   const noGrouping = { family: null, chain: null, related: null, stub: null }
   const priorityRows = priorityViews.map((view): Row => {

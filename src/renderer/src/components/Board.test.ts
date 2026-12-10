@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
-import { classifyAll, sequenceCards, DEFAULT_SORT, EMPTY_FILTER, NO_TEAMS } from '../../../shared/model.ts'
+import { accountKeys, classifyAll, sequenceCards, DEFAULT_SORT, EMPTY_FILTER, NO_TEAMS } from '../../../shared/model.ts'
 import type { ChangeInfo, TabId } from '../../../shared/types.ts'
 
 // Render the real board in both layouts, including its family and sequence components.
@@ -43,7 +43,7 @@ test('Board renders sequence families and review gaps in both layouts', async ()
       }
     }
     const render = (input: ChangeInfo[], compact: boolean, search = '', tab: TabId = 'reviewing', priorityOnly = false) => renderToStaticMarkup(createElement(Board, {
-      tab, views: classifyAll(input, reviewer._account_id), self: reviewer, compact,
+      tab, views: classifyAll(input, reviewer._account_id, NO_TEAMS, accountKeys(reviewer)), self: reviewer, compact,
       loading: false, sort: DEFAULT_SORT, filter: { ...EMPTY_FILTER, search, priorityOnly },
       setup: NO_TEAMS, teamPick: undefined, onAct: async () => {}, onFilter: () => {}, onGoTo: () => {},
     }))
@@ -146,6 +146,36 @@ test('Board renders sequence families and review gaps in both layouts', async ()
       assert.doesNotMatch(only, /id="priority-step:507"/)
       const search = render(flagged, compact, '511', 'needs-my-review', true)
       assert.deepEqual(numbers(search), [511])
+    }
+    const mergeQueue = [
+      change(601, 'main', 'ImergeFirst', 'tip', true),
+      change(602, 'main', 'ImergeNext', 'tip', true),
+      change(603, 'main', 'ImergeNormal', 'tip', true),
+    ]
+    for (const c of mergeQueue) {
+      c.hashtags!.push('ready-to-merge', 'merger:bob')
+      c.custom_keyed_values!['ready-to-merge-ps'] = '1'
+    }
+    mergeQueue[0]!.hashtags!.push('priority')
+    mergeQueue[1]!.hashtags!.push('priority')
+    const mergedQueue = structuredClone(mergeQueue)
+    mergedQueue[0]!.status = 'MERGED'
+    for (const compact of [false, true]) {
+      const beforeMerge = render(mergeQueue, compact, '', 'merged')
+      assert.match(beforeMerge, /id="priority-card:601"/)
+      assert.match(beforeMerge, /id="priority-card:602"/)
+
+      const afterMerge = render(mergedQueue, compact, '', 'merged')
+      assert.deepEqual(numbers(afterMerge), [602, 603, 601])
+      assert.match(afterMerge, /Merged in the last 14 days[\s\S]*data-change-number="601"/)
+      assert.doesNotMatch(afterMerge, /id="priority-card:601"|Clear priority on #601|Mark #601 as priority/)
+      assert.match(afterMerge, /id="priority-card:602"/)
+
+      const only = render(mergedQueue, compact, '', 'merged', true)
+      assert.deepEqual(numbers(only), [602])
+      assert.match(only, /<b>1<\/b> priority review/)
+      const noPriority = render(mergedQueue.filter(c => c._number !== 602), compact, '', 'merged', true)
+      assert.match(noPriority, /No change on this tab matches the filter/)
     }
     const fullyOverlapping = structuredClone(overlapping)
     fullyOverlapping[0]!.change_id = 'Ireleasebase'
