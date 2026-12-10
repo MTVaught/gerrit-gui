@@ -517,6 +517,8 @@ export type ChangeAction =
   | { type: 'setWip'; id: number; wip: boolean }
   /** Owner's action: hide the change from everyone not on it, or show it again. */
   | { type: 'setPrivate'; id: number; private: boolean }
+  /** Owner's action: abandon the change in Gerrit, with an optional message. */
+  | { type: 'abandon'; id: number; message?: string }
   | { type: 'hashtag'; id: number; add?: string[]; remove?: string[] }
   /**
    * Owner's action: set which changes form a sequence. The `sequence` tag is

@@ -24,7 +24,19 @@ export interface ActionSpec {
   split?: MenuItem[]
   /** Navigation offered alongside the owner's workflow choices. */
   reviewOptions?: MenuItem[]
+  /** Destructive choices shown at the bottom of an action menu, separated from ordinary actions. */
+  dangerOptions?: MenuItem[]
   run: () => void
+}
+
+export interface ConfirmSpec {
+  title: string
+  subject: string
+  description: string
+  actionLabel: string
+  pendingLabel: string
+  messagePlaceholder?: string
+  run: (message?: string) => Promise<void>
 }
 
 export interface MenuItem {
@@ -33,6 +45,10 @@ export interface MenuItem {
   /** A few words after the label, in the menu only. */
   detail?: string
   title?: string
+  disabled?: boolean
+  danger?: boolean
+  /** Ask the user to confirm (with an optional message) before running. */
+  confirm?: ConfirmSpec
   run: () => void
 }
 
@@ -155,7 +171,28 @@ export function changeActions(v: ChangeView, act: (a: ChangeAction) => Promise<v
     const f = flags[0]!
     out.push({ key: f.key, label: f.label, short: f.label, subtle: true, title: f.title, run: f.run })
   } else if (flags.length > 1) {
-    out.push({ key: 'flags', label: flags[0]!.label, short: flags[0]!.label, subtle: true, title: 'WIP and private flags', menu: flags, run: () => undefined })
+    const dangerOptions: MenuItem[] | undefined = owner
+      ? [
+          {
+            key: 'abandon',
+            label: 'Abandon review',
+            detail: 'closes in Gerrit',
+            title: 'Abandon this change in Gerrit (you can restore it later in Gerrit)',
+            danger: true,
+            confirm: {
+              title: `Abandon review #${id}?`,
+              subject: c.subject,
+              description: 'This abandons the change in Gerrit and removes it from your board. You can restore it later in Gerrit.',
+              actionLabel: 'Abandon review',
+              pendingLabel: 'Abandoning…',
+              messagePlaceholder: 'Optional reason for abandoning',
+              run: (message) => act({ type: 'abandon', id, ...(message ? { message } : {}) }),
+            },
+            run: () => void act({ type: 'abandon', id }),
+          },
+        ]
+      : undefined
+    out.push({ key: 'flags', label: flags[0]!.label, short: flags[0]!.label, subtle: true, title: 'WIP, private and abandon actions', menu: flags, dangerOptions, run: () => undefined })
   }
   return out
 }

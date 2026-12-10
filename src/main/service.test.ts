@@ -236,3 +236,23 @@ test('a rejected reviewer is reported even when Gerrit returns HTTP 200', async 
   const svc = service(async () => new Response(JSON.stringify({ reviewers: { 'missing@example.com': { error: 'Account not found' } } })))
   await assert.rejects(svc.submitReview({ id: 42, project: 'p', patchSet: 3 }, { labels: {}, drafts: 'KEEP', notify: 'NONE', reviewers: [{ reviewer: 'missing@example.com' }] }), /missing@example.com: Account not found/)
 })
+
+test('abandon posts to Gerrit with an optional message and respects read-only pretend mode', async () => {
+  const writes: { url: string; method: string; body: unknown }[] = []
+  const svc = service(async (url, init) => {
+    if (init.method === 'GET') return new Response(JSON.stringify(bob))
+    writes.push({ url, method: init.method!, body: JSON.parse(String(init.body ?? '{}')) })
+    return new Response(JSON.stringify({ _number: 42, status: 'ABANDONED' }))
+  })
+  await svc.act({ type: 'abandon', id: 42 })
+  await svc.act({ type: 'abandon', id: 42, message: 'No longer needed' })
+  assert.equal(writes.length, 2)
+  assert.ok(writes[0]!.url.endsWith('/changes/42/abandon'))
+  assert.equal(writes[0]!.method, 'POST')
+  assert.deepEqual(writes[0]!.body, {})
+  assert.ok(writes[1]!.url.endsWith('/changes/42/abandon'))
+  assert.deepEqual(writes[1]!.body, { message: 'No longer needed' })
+  await svc.setPretend('bob')
+  await assert.rejects(svc.act({ type: 'abandon', id: 42 }), /read-only/)
+  assert.equal(writes.length, 2)
+})
