@@ -52,8 +52,12 @@ fi
 
 # gh release view also finds draft releases by tag name, which the REST
 # "get release by tag" endpoint does not.
-if gh release view "$TAG" --json isDraft --jq .isDraft >/dev/null 2>&1; then
-  echo "Reusing existing release $TAG, retargeting to $TARGET"
+if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+  if [ "$draft" != true ]; then
+    echo "$TAG is already published. Refusing to replace its assets." >&2
+    exit 1
+  fi
+  echo "Reusing draft release $TAG at $TARGET"
   gh release edit "$TAG" --target "$TARGET" >/dev/null
 else
   echo "Creating draft release $TAG at $TARGET"
