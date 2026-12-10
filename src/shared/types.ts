@@ -316,6 +316,8 @@ export interface Settings {
   badgeStyle: BadgeStyle
   /** Show every category in the menu bar even when its count is zero. */
   showZeroCounts: boolean
+  /** Which action categories show as bubbles or glyphs in the menu bar / tray. Defaults to all categories. */
+  trayCategories: ActionCategory[]
   /**
    * Badge with the total on the app icon: macOS Dock, Linux launcher,
    * Windows taskbar overlay.
@@ -451,6 +453,8 @@ export interface BadgePayload {
   menu: ActionMenu
   style: BadgeStyle
   showZeroCounts: boolean
+  /** Which action categories show in the menu bar strip or glyph title. Defaults to all categories when omitted. */
+  trayCategories?: ActionCategory[]
   showAppBadge: boolean
   showTrayCounts: boolean
   /** Square icon with the total baked in: Windows overlay, Linux tray. */

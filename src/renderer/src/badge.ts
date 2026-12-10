@@ -1,4 +1,4 @@
-import type { ActionCounts, TrayStrip } from '../../shared/types.ts'
+import type { ActionCategory, ActionCounts, TrayStrip } from '../../shared/types.ts'
 import { visibleCategories } from '../../shared/model.ts'
 
 const ICON_BLUE = '#2563eb'
@@ -62,8 +62,8 @@ const SCALE = 2
  * there is nothing to draw, so the tray shows the plain template icon
  * instead.
  */
-export function renderTrayStrip(counts: ActionCounts, showZero = false): TrayStrip | null {
-  const active = visibleCategories(counts, showZero)
+export function renderTrayStrip(counts: ActionCounts, showZero = false, enabled?: readonly ActionCategory[]): TrayStrip | null {
+  const active = visibleCategories(counts, showZero, enabled)
   if (active.length === 0) return null
 
   const canvas = document.createElement('canvas')
@@ -103,7 +103,7 @@ export function renderTrayStrip(counts: ActionCounts, showZero = false): TrayStr
  * solid pills with white digits read the same on a light and a dark menu
  * bar, so one rendering serves both.
  */
-export function trayStrips(counts: ActionCounts, showZero = false): { light: TrayStrip; dark: TrayStrip } | null {
-  const strip = renderTrayStrip(counts, showZero)
+export function trayStrips(counts: ActionCounts, showZero = false, enabled?: readonly ActionCategory[]): { light: TrayStrip; dark: TrayStrip } | null {
+  const strip = renderTrayStrip(counts, showZero, enabled)
   return strip ? { light: strip, dark: strip } : null
 }

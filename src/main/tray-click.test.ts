@@ -79,3 +79,30 @@ test('click action defaults to menu in existing settings and persists across reo
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('tray categories default to all enabled in existing settings and persist patches across reopening', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { default: os } = await import('node:os')
+  const { default: path } = await import('node:path')
+  const { fileSettings } = await import('../server/file-settings.ts')
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tray-categories-'))
+  try {
+    const file = path.join(dir, 'settings.json')
+    await writeFile(file, JSON.stringify({ serverUrl: '', username: '' }))
+    const store = fileSettings(file)
+    const initial = await store.getStatus()
+    assert.deepEqual(initial.trayCategories, ['review', 'fix', 'ready', 'merge'])
+
+    const withoutFix = await store.patch!({ trayCategories: ['merge', 'review', 'ready'] })
+    assert.deepEqual(withoutFix.trayCategories, ['review', 'ready', 'merge'])
+    assert.deepEqual((await fileSettings(file).getStatus()).trayCategories, ['review', 'ready', 'merge'])
+
+    const empty = await store.patch!({ trayCategories: [] })
+    assert.deepEqual(empty.trayCategories, [])
+    assert.deepEqual((await fileSettings(file).getStatus()).trayCategories, [])
+
+    await assert.rejects(store.patch!({ trayCategories: 'fix' as unknown as never }), /Invalid settings/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
