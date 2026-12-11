@@ -17,6 +17,7 @@ function settings() {
 }
 export const getStatus = () => settings().getStatus()
 export const getCredentials = () => settings().getCredentials()
+export const getConnectionGeneration = () => settings().getConnectionGeneration()
 export const save = (input: SettingsInput) => settings().save(input)
 export const patch = (input: Partial<SettingsInput>) => settings().patch(input)
 export const getReviewPreferences = (legacy?: unknown) => settings().getReviewPreferences(legacy)

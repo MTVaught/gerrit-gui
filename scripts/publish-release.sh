@@ -51,17 +51,31 @@ if [ "$DRY_RUN" = "true" ]; then
 fi
 
 # gh release view also finds draft releases by tag name, which the REST
-# "get release by tag" endpoint does not.
-if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+# "get release by tag" endpoint does not. Fail closed on transient API errors
+# so a published release can never be bypassed or overwritten.
+view_err=$(mktemp)
+trap 'rm -f "$view_err"' EXIT
+if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>"$view_err"); then
   if [ "$draft" != true ]; then
     echo "$TAG is already published. Refusing to replace its assets." >&2
     exit 1
   fi
   echo "Reusing draft release $TAG at $TARGET"
   gh release edit "$TAG" --target "$TARGET" >/dev/null
-else
+elif grep -qi 'release not found' "$view_err"; then
   echo "Creating draft release $TAG at $TARGET"
   gh release create "$TAG" --draft --title "$TAG" --target "$TARGET" --generate-notes >/dev/null
+else
+  echo "Failed to inspect release $TAG:" >&2
+  cat "$view_err" >&2
+  exit 1
+fi
+
+# Re-verify the release is a draft before uploading with --clobber.
+draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+if [ "$draft" != true ]; then
+  echo "$TAG is not a draft release. Refusing to upload assets." >&2
+  exit 1
 fi
 
 for file in "${files[@]}"; do

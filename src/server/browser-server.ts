@@ -3,6 +3,44 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Service } from '../main/service.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
+const MUTATING_REVIEW_METHODS = new Set<string>([
+  'applyProvidedReviewFix',
+  'setReviewFileReviewed',
+  'saveReviewDraft',
+  'deleteReviewDraft',
+  'deleteReviewComment',
+  'applyReviewFix',
+  'submitReview',
+  'act',
+])
+const REVIEW_SCOPED_METHODS = new Set<string>([
+  ...MUTATING_REVIEW_METHODS,
+  'reviewBlame',
+  'previewReviewFix',
+  'reviewFiles',
+  'reviewDiff',
+  'reviewPatchSets',
+  'reviewReviewedFiles',
+  'reviewCommentPositions',
+  'reviewDiscussion',
+  'suggestReviewers',
+  'changeUrl',
+])
+const GERRIT_SCOPED_METHODS = new Set<string>([
+  ...REVIEW_SCOPED_METHODS,
+  'testConnection',
+  'fetchDashboard',
+  'fetchChange',
+  'suggestAccounts',
+  'lookupAccounts',
+  'inspectChange',
+])
+
+export interface BrowserServerOptions {
+  getConnectionGeneration?: () => number
+  bumpConnectionGeneration?: () => void
+  runWithConnection?: <T>(connection: number, fn: () => Promise<T>) => Promise<T>
+}
 
 /** One explicit browser origin. Never derive trust from request or proxy headers. */
 export function browserOrigin(value: string): URL {
@@ -58,12 +96,14 @@ function readArguments(req: http.IncomingMessage): Promise<unknown[]> {
   })
 }
 
-export function createBrowserServer(service: Service, originValue: string) {
+export function createBrowserServer(service: Service, originValue: string, options?: BrowserServerOptions) {
   const origin = browserOrigin(originValue)
   const bootstrapKey = randomBytes(32).toString('hex')
   const session = randomBytes(32).toString('hex')
   const cookieName = `gerrit_session_${randomBytes(8).toString('hex')}`
   let bootstrapped = false
+  let manualConnectionGeneration = 0
+  const currentConnectionGeneration = () => (options?.getConnectionGeneration?.() ?? 0) + (options?.bumpConnectionGeneration ? 0 : manualConnectionGeneration)
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
@@ -102,8 +142,30 @@ export function createBrowserServer(service: Service, originValue: string) {
         throw new RequestError(404, 'Not found')
       }
       const args = await readArguments(req)
-      const result = await (service[method] as (...args: unknown[]) => Promise<unknown>)(...args)
-      send(200, result ?? null)
+      const connection = currentConnectionGeneration()
+      const expectedHeader = req.headers['x-gerrit-review-connection']
+      if ((expectedHeader !== undefined && REVIEW_SCOPED_METHODS.has(method)) || MUTATING_REVIEW_METHODS.has(method)) {
+        const raw = Array.isArray(expectedHeader) ? expectedHeader[0] : expectedHeader
+        if (!raw || !/^\d+$/.test(raw) || Number(raw) !== connection) {
+          throw new RequestError(409, 'Connection changed. Close and reopen this review. Unsaved text is kept here.')
+        }
+      }
+      const invoke = () => (service[method] as (...args: unknown[]) => Promise<unknown>)(...args)
+      const result = GERRIT_SCOPED_METHODS.has(method) && options?.runWithConnection
+        ? await options.runWithConnection(connection, invoke)
+        : await invoke()
+      if (method === 'setPretend') {
+        if (options?.bumpConnectionGeneration) options.bumpConnectionGeneration()
+        else manualConnectionGeneration++
+      }
+      if (GERRIT_SCOPED_METHODS.has(method) && currentConnectionGeneration() !== connection) {
+        throw new RequestError(409, 'Connection changed. The old response was discarded.')
+      }
+      const payload = method === 'fetchDashboard' && result && typeof result === 'object'
+        ? { ...result, connection }
+        : (result ?? null)
+      res.setHeader('X-Gerrit-Connection', String(currentConnectionGeneration()))
+      send(200, payload)
     } catch (error) {
       const status = error instanceof RequestError ? error.status : 500
       send(status, { error: error instanceof Error ? error.message : 'Request failed' })

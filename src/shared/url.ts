@@ -34,15 +34,47 @@ export function normalizeServerUrl(input: string, allowLocalTestHttp = false): s
   return s.replace(/\/+$/, '')
 }
 
+/** Strict external web link validator shared by Electron and browser mode. */
+export function safeExternalUrl(input: unknown): string | null {
+  if (typeof input !== 'string' || !/^https?:\/\/[^/]/i.test(input) || /[\\\u0000-\u0020\u007f]/.test(input)) {
+    return null
+  }
+  try {
+    const url = new URL(input)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname || url.username || url.password) {
+      return null
+    }
+    return url.href
+  } catch {
+    return null
+  }
+}
+
 /**
  * PolyGerrit path for a change: the change page, one patch set's diff against
  * base, or the diff between two patch sets ("/3..5"). The project is part of
  * the path so Gerrit does not need a redirect to find it.
  */
 export function changePath(link: ChangeLink): string {
+  if (typeof link.id !== 'number' || !Number.isSafeInteger(link.id) || link.id < 1) {
+    throw new Error('Invalid change id')
+  }
+  if (typeof link.project !== 'string' || link.project.trim().length === 0 || link.project === '.' || link.project === '..') {
+    throw new Error('Invalid project name')
+  }
   let p = `/c/${encodeURIComponent(link.project)}/+/${link.id}`
   if (link.patchSet !== undefined) {
-    p += link.basePatchSet !== undefined ? `/${link.basePatchSet}..${link.patchSet}` : `/${link.patchSet}`
+    if (typeof link.patchSet !== 'number' || !Number.isSafeInteger(link.patchSet) || link.patchSet < 1) {
+      throw new Error('Invalid patch set')
+    }
+    if (link.basePatchSet !== undefined) {
+      if (typeof link.basePatchSet !== 'number' || !Number.isSafeInteger(link.basePatchSet) || link.basePatchSet < 1) {
+        throw new Error('Invalid base patch set')
+      }
+      p += `/${link.basePatchSet}..${link.patchSet}`
+    } else {
+      p += `/${link.patchSet}`
+    }
   }
   return p
 }

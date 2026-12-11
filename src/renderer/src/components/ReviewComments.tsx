@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useImperativeHandle, type Ref, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { ChangeLink, CommentAnchor, DraftCommentInput, FixSuggestion, ReviewComment, ReviewDiscussion, ReviewCommentPosition, SubmitReviewInput, ReviewDiff, AccountInfo, SuggestedReviewerInfo } from '../../../shared/types.ts'
+import { safeExternalUrl } from '../../../shared/url.ts'
+import { useSettings } from '../settings-context.ts'
 import { ReviewMarkdown } from './ReviewMarkdown.tsx'
 import { commentSuggestions, commentDate, relativeCommentDate } from '../review-details.ts'
 import { draftVersion } from '../../../shared/draft-version.ts'
@@ -70,10 +72,10 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
   useEffect(() => {
     let active = true
     setReviewerSuggestions([]); setLookupError('')
-    if (newReviewer.trim().length < 2) return
+    if (blocked || newReviewer.trim().length < 2) return
     const timer = setTimeout(() => { void api.suggestReviewers(link.id, newReviewer.trim()).then(items => { if (active) setReviewerSuggestions(items) }).catch(e => { if (active) setLookupError(e.message) }) }, 250)
     return () => { active = false; clearTimeout(timer) }
-  }, [newReviewer, link.id])
+  }, [newReviewer, link.id, blocked])
   const [reviewerState, setReviewerState] = useState<'REVIEWER' | 'CC'>('REVIEWER')
   const [addedReviewers, setAddedReviewers] = useState<NonNullable<SubmitReviewInput['reviewers']>>([])
   const [attention, setAttention] = useState<Record<string, boolean>>({})
@@ -100,6 +102,7 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
     catch (e) { if (mounted.current && version === refreshVersion.current) setError((e as Error).message) }
   }
   useEffect(() => {
+    if (blocked) return
     mounted.current = true
     void refresh()
     const timer = setInterval(() => { if (!document.hidden) void refresh(true) }, 30000)
@@ -127,7 +130,7 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
     onOpen()
     return true
   }
-  function review() { if (discussion && !discussion.readOnly && canClose()) { const overall = discussion.drafts.find(c => c.path === '/PATCHSET_LEVEL' && c.patch_set === link.patchSet); compose({ patchSet: link.patchSet!, path: '/PATCHSET_LEVEL', side: 'REVISION' }, overall); setAttention({}); onOpen(); setSendOpen(true) } }
+  function review() { if (!blocked && discussion && !discussion.readOnly && canClose()) { const overall = discussion.drafts.find(c => c.path === '/PATCHSET_LEVEL' && c.patch_set === link.patchSet); compose({ patchSet: link.patchSet!, path: '/PATCHSET_LEVEL', side: 'REVISION' }, overall); setAttention({}); onOpen(); setSendOpen(true) } }
   useImperativeHandle(ref, () => ({ compose, canClose, review, openAt(position) {
     const comment = [...(discussion?.comments ?? []), ...(discussion?.drafts ?? [])].find(c => { const mapped = display(c); return mapped && mapped.patchSet === position.patchSet && mapped.path === position.path && mapped.side === position.side && (mapped.line ?? mapped.range?.end_line ?? 0) === (position.line ?? 0) })
     if (!comment) { compose(position); return }
@@ -240,11 +243,13 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
         <small role="status">{saveState || 'Drafts save automatically to Gerrit.'}</small>
       </form> : null
   async function previewSuggestion(comment: ReviewComment, suggestion: FixSuggestion) {
+    if (blocked) return
     setPreview({ comment, suggestion }); setError('')
     try { const diffs = await api.previewReviewFix(link.id, comment.patch_set, suggestion); setPreview(current => current?.suggestion === suggestion ? { comment, suggestion, diffs } : current) } catch (e) { setError((e as Error).message) }
   }
   function openDraft(comment: ReviewComment) { if (!canClose()) return; setSendOpen(false); if (compose(anchor(comment), comment)) onReveal(comment) }
   function copyCommentLink(comment: ReviewComment) {
+    if (blocked) return
     void api.changeUrl({ id: link.id, project: link.project })
       .then(url => navigator.clipboard.writeText(`${url}/comment/${comment.id}`))
       .then(() => setSent('Comment link copied.'))
@@ -287,7 +292,7 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
               <label><input type="checkbox" checked={!c.unresolved} disabled={blocked || busy} onChange={e => { const { patchSet, ...position } = anchor(c); void write(() => api.saveReviewDraft(link.id, patchSet, { ...position, id: c.id, in_reply_to: c.in_reply_to, message: c.message ?? '', unresolved: !e.target.checked, fix_suggestions: c.fix_suggestions }, draftVersion(c))) }} />Resolved</label>
               <button className="btn" disabled={blocked || busy} onClick={() => compose(anchor(c), c)}>Edit</button>
               <button className="btn" disabled={blocked || busy} onClick={() => void write(() => api.deleteReviewDraft(link.id, c.patch_set, c.id, draftVersion(c)))}>Discard draft</button>
-              {c.in_reply_to && <button className="review-comment-icon" aria-label="Copy link to this comment" title="Copy link to this comment" onClick={() => copyCommentLink(root)}><LinkIcon /></button>}
+              {c.in_reply_to && <button className="review-comment-icon" aria-label="Copy link to this comment" title="Copy link to this comment" disabled={blocked} onClick={() => copyCommentLink(root)}><LinkIcon /></button>}
             </div>}</>}
           </div>}
         </article>
@@ -297,7 +302,7 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
         {!discussion?.readOnly && <><button className="btn" disabled={blocked || busy} onClick={() => reply()}>Reply</button><button className="btn" disabled={blocked || busy} onClick={() => reply(`${(last.message ?? '').split('\n').map(line => '> ' + line).join('\n')}\n\n`)}>Quote</button>
           {last.unresolved && <><button className="btn" disabled={blocked || busy} onClick={() => quickReply('Acknowledged')}>Ack</button><button className="btn" disabled={blocked || busy} onClick={() => quickReply('Done')}>Done</button></>}
         </>}
-        <button className="review-comment-icon" aria-label="Copy link to this comment" title="Copy link to this comment" onClick={() => copyCommentLink(root)}><LinkIcon /></button>
+        <button className="review-comment-icon" aria-label="Copy link to this comment" title="Copy link to this comment" disabled={blocked} onClick={() => copyCommentLink(root)}><LinkIcon /></button>
       </div>}
       {replyingHere && !editingHere && composerForm}
     </section>
@@ -319,7 +324,7 @@ export function ReviewComments({ link, path, originalPath, visible, onOpen, onHi
     </div>, controls)}
     {(updates || error || sent || !discussion) && <div className="review-comment-notice">
       {updates && discussion?.latestPatchSet === link.patchSet && <span role="status">{updates} <button className="btn" onClick={() => setUpdates('')}>Dismiss</button></span>}
-      {error && <span className="error" role="alert">{error} <button className="btn" onClick={() => void refresh()}>Retry refresh</button></span>}
+      {error && <span className="error" role="alert">{error} <button className="btn" disabled={blocked || busy} onClick={() => void refresh()}>Retry refresh</button></span>}
       {sent && <span role="status">{sent}</span>}
       {!discussion && !error && <span role="status">Loading comments…</span>}
     </div>}
@@ -424,10 +429,24 @@ function SendReview({ children, onClose }: { children: React.ReactNode; onClose(
   return <dialog ref={dialog} className="review-send-dialog" onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); e.stopPropagation(); onClose() }}>{children}</dialog>
 }
 
+function trustedAvatarUrl(raw: string | undefined, serverUrl: string | undefined): string | null {
+  const safe = safeExternalUrl(raw)
+  if (!safe || !serverUrl) return null
+  try {
+    const avatar = new URL(safe)
+    const server = new URL(serverUrl)
+    return avatar.protocol === 'https:' && avatar.origin === server.origin ? avatar.href : null
+  } catch {
+    return null
+  }
+}
+
 function ReviewAccount({ account }: { account?: AccountInfo }) {
+  const { settings } = useSettings()
   const name = account?.name ?? account?.username ?? 'Reviewer'
+  const avatar = trustedAvatarUrl(account?.avatars?.[0]?.url, settings?.serverUrl)
   return <span className="review-account" tabIndex={0}>
-    {account?.avatars?.[0]?.url ? <img className="review-avatar" src={account.avatars[0].url} alt="" referrerPolicy="no-referrer" /> : <span className="review-avatar" aria-hidden="true">{name.slice(0, 1)}</span>}
+    {avatar ? <img className="review-avatar" src={avatar} alt="" referrerPolicy="no-referrer" /> : <span className="review-avatar" aria-hidden="true">{name.slice(0, 1)}</span>}
     <strong>{name}</strong><span className="review-account-card" role="tooltip"><strong>{name}</strong>{account?.username && <span>@{account.username}</span>}{account?.email && <span>{account.email}</span>}</span>
   </span>
 }

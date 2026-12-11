@@ -2,6 +2,7 @@
 set -euo pipefail
 G=${GERRIT_URL:-http://localhost:8080}
 JAR=$(mktemp)
+trap 'rm -f "$JAR"' EXIT
 # Adds the states test/seed-gerrit.sh leaves out: in-person and second-round
 # requests, stale ready-to-merge tags, a Verified label so Ready to Merge can
 # be enabled, a named merger, an abandoned change and commit messages with

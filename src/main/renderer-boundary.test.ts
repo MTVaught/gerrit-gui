@@ -140,3 +140,15 @@ test('stale frame identities and disposed frame access fail closed', () => {
   assert.doesNotThrow(() => f.boundary.isTrustedSender(f.event))
   assert.equal(f.boundary.isTrustedSender(f.event), false)
 })
+
+test('trustedIpc.on catches throwing listeners so malformed send-only IPC cannot crash main', () => {
+  const f = fixture()
+  let send!: (event: IpcMainInvokeEvent, ...args: unknown[]) => void
+  const ipcMain = {
+    handle: () => {},
+    on: (_channel: string, handler: typeof send) => { send = handler; return ipcMain },
+  } as unknown as IpcMain
+  const ipc = trustedIpc(ipcMain, f.boundary)
+  ipc.on('ui:badge', () => { throw new TypeError('malformed payload') })
+  assert.doesNotThrow(() => send(f.event, null))
+})

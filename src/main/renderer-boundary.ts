@@ -51,7 +51,7 @@ export class RendererBoundary {
     }
   }
 
-  private isTrustedMainFrame(contents: WebContents): boolean {
+  isTrustedMainFrame(contents: WebContents): boolean {
     if (contents.isDestroyed()) return false
     try {
       const entry = this.renderers.get(contents)
@@ -88,10 +88,14 @@ export function trustedIpc(ipcMain: IpcMain, boundary: RendererBoundary, authori
     },
     on(channel, listener) {
       return ipcMain.on(channel, (event, ...args) => {
-        // Send-only IPC has no error reply. Drop it before any side effect.
+        // Send-only IPC has no error reply. Drop invalid or throwing calls before any side effect or crash.
         if (boundary.isTrustedSender(event)) {
-          try { authorize(event, channel, args) } catch { return }
-          listener(event, ...args)
+          try {
+            authorize(event, channel, args)
+            listener(event, ...args)
+          } catch {
+            return
+          }
         }
       })
     },

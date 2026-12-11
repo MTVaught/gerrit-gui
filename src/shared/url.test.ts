@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { changePath, normalizeServerUrl, validateServerUrl } from './url.ts'
+import { changePath, normalizeServerUrl, safeExternalUrl, validateServerUrl } from './url.ts'
 
 test('keeps a path prefix the server is mounted under', () => {
   assert.equal(normalizeServerUrl('https://host.example.com/gerrit1'), 'https://host.example.com/gerrit1')
@@ -51,4 +51,15 @@ test('change path points at the change page, one patch set, or a patch-set range
 
 test('change path encodes a project with slashes', () => {
   assert.equal(changePath({ id: 7, project: 'team/lib', patchSet: 2 }), '/c/team%2Flib/+/7/2')
+})
+
+test('changePath and safeExternalUrl reject traversal, non-integer IDs, and embedded credentials', () => {
+  assert.throws(() => changePath({ id: 0, project: 'demo' }), /Invalid change id/)
+  assert.throws(() => changePath({ id: 1, project: '..' }), /Invalid project name/)
+  assert.throws(() => changePath({ id: 1, project: 'demo', patchSet: '2/../../admin' as unknown as number }), /Invalid patch set/)
+  assert.throws(() => changePath({ id: 1, project: 'demo', patchSet: 2, basePatchSet: -1 }), /Invalid base patch set/)
+  assert.equal(safeExternalUrl('https://gerrit.example/c/demo/+/1'), 'https://gerrit.example/c/demo/+/1')
+  for (const bad of ['javascript:alert(1)', 'https://user:pass@gerrit.example/', 'https:///evil.com', 'https://a.example\\b']) {
+    assert.equal(safeExternalUrl(bad), null, bad)
+  }
 })

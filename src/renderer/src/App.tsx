@@ -13,7 +13,8 @@ import { renderBadgeIcon, trayStrips } from './badge.ts'
 import { ExpandIcon, GearIcon, PlugIcon, RefreshIcon, ShrinkIcon } from './components/Icons.tsx'
 import { api, isBrowserMode } from './api.ts'
 import { UpdatePill, useUpdateState } from './components/Update.tsx'
-import { rememberAccounts } from './names.ts'
+import { accountFor, clearNameCache, rememberAccounts } from './names.ts'
+import { affectedChangeIds, optimisticPatch } from '../../shared/optimistic.ts'
 import { LocalReviewProvider } from './review-context.tsx'
 import { SettingsContext, type SettingsHandle } from './settings-context.ts'
 import { DashboardRefresh } from './dashboard-refresh.ts'
@@ -27,12 +28,13 @@ export function App() {
   const [data, setData] = useState<DashboardData | null>(null)
   const dashboardCache = useRef<DashboardCache | null>(null)
   if (!dashboardCache.current) dashboardCache.current = new DashboardCache(id => api.fetchChange(id), d => {
-    if (d) rememberAccounts([d.self, ...[...d.open, ...d.merged].flatMap(c => [c.owner, ...(c.reviewers?.REVIEWER ?? [])])])
+    if (d) rememberAccounts([d.self, ...[...d.open, ...d.merged].flatMap(c => [c.owner, ...(c.reviewers?.REVIEWER ?? []), ...(c.reviewers?.CC ?? [])])])
     setData(d)
   })
   const [error, setError] = useState<string | null>(null)
   const [refreshBusy, setBusy] = useState(false)
   const [activeActions, setActiveActions] = useState(0)
+  const [connectionKey, setConnectionKey] = useState(0)
   const busy = refreshBusy || activeActions > 0
   const dashboardRefresh = useRef(new DashboardRefresh())
   const [tab, setTab] = useState<TabId>(initialTab)
@@ -85,13 +87,19 @@ export function App() {
 
   // New credentials from the connection window: forget the old server's board and start over.
   const reconnect = useCallback(async () => {
+    setConnectionKey(k => k + 1)
     dashboardRefresh.current.invalidate()
     setBusy(false)
     dashboardCache.current!.reset()
+    clearNameCache()
+    pretendRef.current = null
+    setPretend(null)
     setError(null)
     seenNeedsReview.current = null
     seenMergeRequests.current = null
-    const saved = await api.getSettings()
+    const [saved, activePretend] = await Promise.all([api.getSettings(), api.getPretend().catch(() => null)])
+    pretendRef.current = activePretend
+    setPretend(activePretend)
     setSettings(previous => newerSettings(previous, saved))
     await refresh()
   }, [refresh])
@@ -161,6 +169,7 @@ export function App() {
       setBusy(true)
       try {
         const account = await api.setPretend(key)
+        setConnectionKey(k => k + 1)
         pretendRef.current = account
         setPretend(account)
         seenNeedsReview.current = null
@@ -244,10 +253,14 @@ export function App() {
         return
       }
       const context = dashboardCache.current!.context
+      const snapshot = dashboardCache.current!.snapshot
+      if (!snapshot) return
+      const knownChanges = new Map([...snapshot.open, ...snapshot.merged].map(c => [c._number, c]))
+      const patch = optimisticPatch(action, { selfId: snapshot.self._account_id, resolveAccount: accountFor, knownChanges })
       setActiveActions(count => count + 1)
       try {
-        const ids = action.type === 'setSequence' ? [action.id, ...action.add, ...action.remove] : [action.id]
-        await dashboardCache.current!.mutate(ids, () => api.act(action))
+        const ids = affectedChangeIds(action)
+        await dashboardCache.current!.mutate(ids, () => api.act(action, snapshot.connection), patch)
         if (context === dashboardCache.current!.context) setError(null)
       } catch (e) {
         if (context === dashboardCache.current!.context) setError(String((e as Error).message ?? e))
@@ -297,7 +310,10 @@ export function App() {
   const showAppBadge = settings?.showAppBadge ?? true
   const showTrayCounts = settings?.showTrayCounts ?? true
   useEffect(() => {
-    if (!data) return
+    if (!data) {
+      if (isBrowserMode) document.title = 'Gerrit Review Board'
+      return
+    }
     api.setBadge({
       counts: actions,
       menu,
@@ -308,12 +324,13 @@ export function App() {
       showTrayCounts,
       iconDataUrl: renderBadgeIcon(totalActions(actions)),
       strip: showTrayCounts && badgeStyle === 'color' ? trayStrips(actions, showZeroCounts, trayCategories) : null,
+      connection: data.connection,
     })
   }, [actions, menu, badgeStyle, showZeroCounts, trayCategories, showAppBadge, showTrayCounts, data])
 
   return (
     <SettingsContext.Provider value={settingsHandle}>
-    <LocalReviewProvider onNativeNavigate={() => setShowSettings(false)} onError={setError} onMutate={async (id, write) => {
+    <LocalReviewProvider connectionKey={connectionKey} boardConnection={data?.connection} onNativeNavigate={() => setShowSettings(false)} onError={setError} onMutate={async (id, write) => {
       const context = dashboardCache.current!.context
       let written = false
       try {

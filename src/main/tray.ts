@@ -5,6 +5,7 @@ import type { ActionCounts, ActionMenu, ActionMenuFamily, BadgePayload, BadgeSty
 import { ACTION_CATEGORIES, describeActions, glyphTitle, totalActions, type ActionCategoryInfo } from '../shared/model.ts'
 import { updateAction, updateMenuLabel } from '../shared/update.ts'
 import { TrayClickController } from './tray-click.ts'
+import { validateBadgePayload } from './badge-validation.ts'
 
 export interface TrayHandlers {
   show(): void
@@ -44,6 +45,7 @@ export class TrayController {
   private counts: ActionCounts = NO_ACTIONS
   private menu: ActionMenu = NO_MENU
   private style: BadgeStyle = 'color'
+  private generation = 0
   private updateRow: { label: string; enabled: boolean } | null = null
   /** The strip currently in the menu bar, kept so a theme change can swap appearances without a round trip. */
   private strip: BadgePayload['strip'] = null
@@ -94,7 +96,26 @@ export class TrayController {
     this.rebuildMenu()
   }
 
-  setBadge(payload: BadgePayload, win: BrowserWindow | null): void {
+  /** Clear counts, badge, and change menu items when switching connection or account. */
+  reset(win: BrowserWindow | null): void {
+    this.generation++
+    this.counts = NO_ACTIONS
+    this.menu = NO_MENU
+    this.strip = null
+    app.setBadgeCount(0)
+    if (process.platform === 'win32' && win && !win.isDestroyed()) {
+      win.setOverlayIcon(null, '')
+    }
+    if (!this.tray) return
+    this.tray.setToolTip('Gerrit Review Board')
+    this.tray.setImage(this.base)
+    if (process.platform === 'darwin') this.tray.setTitle('')
+    this.rebuildMenu()
+  }
+
+  setBadge(input: BadgePayload, win: BrowserWindow | null): void {
+    const payload = validateBadgePayload(input)
+    if (!payload) return
     this.counts = payload.counts
     this.menu = payload.menu
     this.style = payload.style
@@ -187,19 +208,24 @@ export class TrayController {
   private categorySubmenu(k: ActionCategoryInfo, families: ActionMenuFamily[]): Electron.MenuItemConstructorOptions[] {
     // The owner tells a reviewer or merger whose change it is; on Needs Changes and Approved it is always the user's own.
     const withOwner = k.id === 'review' || k.id === 'merge'
+    const menuGeneration = this.generation
+    const open = (link: ChangeLink) => {
+      if (this.generation !== menuGeneration) return
+      this.handlers.openChange(link)
+    }
     const rows: Electron.MenuItemConstructorOptions[] = families.slice(0, MAX_ROWS).map((f) => {
       const subject = menuText(f.subject.length > MAX_SUBJECT ? f.subject.slice(0, MAX_SUBJECT - 1) + '…' : f.subject)
       const owner = withOwner ? ` · ${f.owner}` : ''
       if (f.members.length === 1 && !f.sequence) {
         const m = f.members[0]
-        return { label: `#${m.number} ${subject} · ${m.branch}${owner}`, click: () => this.handlers.openChange(m.link) }
+        return { label: `#${m.number} ${subject} · ${m.branch}${owner}`, click: () => open(m.link) }
       }
       return {
         label: `${subject} · ${f.members.length} ${f.sequence ? 'changes' : 'branches'}${owner}`,
         submenu: f.members.map((m) => ({
           label: `${m.branch}  #${m.number}${m.actionable ? '' : ` · ${m.note}`}`,
           enabled: m.actionable,
-          click: () => this.handlers.openChange(m.link),
+          click: () => open(m.link),
         })),
       }
     })

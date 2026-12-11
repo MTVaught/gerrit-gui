@@ -405,3 +405,101 @@ test('a mixed-state sequence stays together when one member is refreshed after a
   assert.equal(cardGroups('mine', initial)[0]!.title, 'Sequences')
   assert.equal(cardGroups('mine', final)[0]!.title, 'Sequences')
 })
+
+test('optimistic writes publish synchronously, layer rapid follow-ups without intermediate detail reads, and never flicker', async () => {
+  const firstWrite = deferred<void>()
+  const secondWrite = deferred<void>()
+  let server = { ...change(1, ''), hashtags: [] as string[], reviewers: { REVIEWER: [] as typeof bob[] } }
+  let reads = 0
+  const { cache, snapshots } = await seed(async () => { reads++; return structuredClone(server) }, [server])
+  const startSnapshots = snapshots.length
+
+  const first = cache.mutate(
+    [1],
+    async () => {
+      await firstWrite.promise
+      server = { ...server, hashtags: ['reviewer:bob'], reviewers: { REVIEWER: [bob] } }
+    },
+    c => ({ ...c, hashtags: [...(c.hashtags ?? []), 'reviewer:bob'], reviewers: { REVIEWER: [bob] } }),
+  )
+  // Published synchronously before the slow write even finishes.
+  assert.deepEqual(cache.snapshot!.open[0]!.hashtags, ['reviewer:bob'])
+  assert.deepEqual(cache.snapshot!.open[0]!.reviewers?.REVIEWER?.map(r => r.username), ['bob'])
+
+  // User immediately clicks Request Review while addPrimaryReviewer is still in flight.
+  const second = cache.mutate(
+    [1],
+    async () => {
+      await secondWrite.promise
+      server = { ...server, custom_keyed_values: { 'review-requested-ps': '2' } }
+    },
+    c => ({ ...c, custom_keyed_values: { ...c.custom_keyed_values, 'review-requested-ps': '2' } }),
+  )
+  assert.deepEqual(states(cache.snapshot!), ['needs-review'])
+
+  // A stale background search arriving mid-flight cannot roll back either optimistic update.
+  await cache.acceptDashboard(dashboard([{ ...change(1, ''), hashtags: [], reviewers: { REVIEWER: [] } }]), cache.beginRefresh())
+  assert.deepEqual(states(cache.snapshot!), ['needs-review'])
+  assert.deepEqual(cache.snapshot!.open[0]!.hashtags, ['reviewer:bob'])
+
+  firstWrite.resolve()
+  await first
+  assert.equal(reads, 0, 'intermediate detail read is skipped when a follow-up write is already queued')
+  assert.deepEqual(states(cache.snapshot!), ['needs-review'])
+
+  secondWrite.resolve()
+  await second
+  assert.equal(reads, 1, 'one final detail read reconciles both writes')
+  assert.deepEqual(states(cache.snapshot!), ['needs-review'])
+  assert.deepEqual(cache.snapshot!.open[0]!.hashtags, ['reviewer:bob'])
+  // After the second optimistic write was queued, no snapshot ever rolled back to in-progress.
+  assert.ok(snapshots.slice(startSnapshots + 1).every(s => states(s)[0] === 'needs-review'))
+})
+
+test('failed optimistic writes roll back immediately while preserving earlier succeeded writes', async () => {
+  const firstWrite = deferred<void>()
+  const secondWrite = deferred<void>()
+  let server = change(1, '1')
+  const { cache } = await seed(async () => structuredClone(server), [server])
+
+  const first = cache.mutate(
+    [1],
+    async () => {
+      await firstWrite.promise
+      server = { ...server, hashtags: [...(server.hashtags ?? []), 'priority'] }
+    },
+    c => ({ ...c, hashtags: [...(c.hashtags ?? []), 'priority'] }),
+  )
+  const second = cache.mutate(
+    [1],
+    async () => {
+      await secondWrite.promise
+      throw new Error('403 forbidden')
+    },
+    c => ({ ...c, custom_keyed_values: { ...c.custom_keyed_values, 'review-requested-ps': '1,2' } }),
+  )
+  assert.equal(cache.snapshot!.open[0]!.hashtags?.includes('priority'), true)
+  assert.deepEqual(states(cache.snapshot!), ['needs-review'])
+
+  firstWrite.resolve()
+  await first
+  secondWrite.reject(new Error('403 forbidden'))
+  await assert.rejects(second, /403 forbidden/)
+  // First write stayed, second write rolled back cleanly.
+  assert.equal(cache.snapshot!.open[0]!.hashtags?.includes('priority'), true)
+  assert.deepEqual(states(cache.snapshot!), ['iterating'])
+})
+
+test('acceptDashboard resets protected entries when connection generation changes even with the same account id', async () => {
+  const { cache } = await seed(async () => change(1), [])
+  await cache.acceptDashboard({ ...dashboard([change(1)]), connection: 1 }, cache.beginRefresh())
+  assert.equal(cache.snapshot!.connection, 1)
+  await cache.mutate([1], async () => {}, c => ({ ...c, hashtags: [...(c.hashtags ?? []), 'priority'] }))
+  assert.equal(cache.snapshot!.connection, 1)
+  assert.equal(cache.snapshot!.open.length, 1)
+
+  // Switch to another server (connection 2) that happens to share _account_id = 1, with an empty board.
+  await cache.acceptDashboard({ ...dashboard([]), connection: 2 }, cache.beginRefresh())
+  assert.equal(cache.snapshot!.connection, 2)
+  assert.equal(cache.snapshot!.open.length, 0)
+})

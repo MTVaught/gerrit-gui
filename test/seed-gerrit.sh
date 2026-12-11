@@ -5,6 +5,7 @@
 set -euo pipefail
 G=${GERRIT_URL:-http://localhost:8080}
 JAR=$(mktemp)
+trap 'rm -f "$JAR"' EXIT
 until curl -sf -o /dev/null "$G/config/server/version"; do echo "waiting for gerrit..."; sleep 5; done
 # Become the bootstrap admin (account 1000000 is created by the ootb plugin).
 # The plugin runs shortly after the server starts to answer, so a login right

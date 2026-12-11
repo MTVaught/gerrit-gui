@@ -77,3 +77,10 @@ test('rebase colors only cover classified edits remaining in the visible diff', 
     { pane: 'original', start: 3, end: 3 }, { pane: 'modified', start: 3, end: 3 }, { pane: 'modified', start: 4, end: 4 },
   ])
 })
+
+test('reviewLanguage ignores Object.prototype keys', () => {
+  assert.equal(reviewLanguage('a.ts'), 'typescript')
+  assert.equal(reviewLanguage('Dockerfile'), 'dockerfile')
+  assert.equal(reviewLanguage('foo.constructor'), 'plaintext')
+  assert.equal(reviewLanguage('foo.toString'), 'plaintext')
+})

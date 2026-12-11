@@ -19,3 +19,15 @@ test('relative times use Gerrit UTC timestamps with nanosecond precision', () =>
 test('local outline finds declarations and methods without indexing every fixture constant', () => {
   assert.deepEqual(reviewOutline('export class Scheduler {\n  enqueue(event: Event): void {\n  }\n}\nexport const case1 = { retries: 1 };\ndef python_task():\n  pass'), [{ line: 1, name: 'export class Scheduler {' }, { line: 2, name: 'enqueue(event: Event): void {' }, { line: 6, name: 'def python_task():' }])
 })
+test('local outline runs in linear time on adversarial non-matching lines', () => {
+  const adversarial = 'foo(' + '): '.repeat(2500) + '\n' + 'bar(' + '): '.repeat(120) + '!'
+  const start = Date.now()
+  assert.deepEqual(reviewOutline(adversarial), [])
+  assert.ok(Date.now() - start < 50, 'outline must not suffer catastrophic backtracking')
+})
+test('commentSuggestions scans unclosed suggestion fences in linear time', () => {
+  const unclosed = '```suggestion\n'.repeat(10_000)
+  const start = Date.now()
+  assert.deepEqual(commentSuggestions({ ...comment, message: unclosed, fix_suggestions: [] }), [])
+  assert.ok(Date.now() - start < 50)
+})

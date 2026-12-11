@@ -1,9 +1,59 @@
 import type { AppWindowContext, ChangeLink } from '../shared/types.ts'
 
+export const REVIEW_CHANNELS = new Set([
+  'gerrit:reviewBlame',
+  'gerrit:previewReviewFix',
+  'gerrit:applyProvidedReviewFix',
+  'gerrit:reviewFiles',
+  'gerrit:reviewDiff',
+  'gerrit:reviewPatchSets',
+  'gerrit:reviewReviewedFiles',
+  'gerrit:setReviewFileReviewed',
+  'gerrit:reviewCommentPositions',
+  'gerrit:reviewDiscussion',
+  'gerrit:saveReviewDraft',
+  'gerrit:deleteReviewDraft',
+  'gerrit:deleteReviewComment',
+  'gerrit:applyReviewFix',
+  'gerrit:submitReview',
+])
+
+const EMBEDDED_STALE_CHANNELS = new Set([
+  ...REVIEW_CHANNELS,
+  'gerrit:act',
+  'gerrit:suggestReviewers',
+  'gerrit:openChange',
+  'gerrit:changeUrl',
+])
+
 export function validateReviewLink(link: ChangeLink): void {
   if (!link || !Number.isSafeInteger(link.id) || link.id < 1 || typeof link.project !== 'string' || !link.project.trim()) throw new Error('Invalid review change')
   for (const number of [link.patchSet, link.basePatchSet]) {
     if (number !== undefined && (!Number.isSafeInteger(number) || number < 1)) throw new Error('Invalid patch set')
+  }
+}
+
+/** Tracks active embedded LocalReview sessions in the board window and pins them to their opening connection generation. */
+export class EmbeddedReviews {
+  private entries = new Map<number, { link: ChangeLink; connection: number }>()
+  open(id: number, link: ChangeLink, connection: number): void {
+    validateReviewLink(link)
+    this.entries.set(id, { link: { ...link }, connection })
+  }
+  close(id: number): void { this.entries.delete(id) }
+  get(id: number) { return this.entries.get(id) }
+  authorize(id: number, channel: string, args: unknown[], connection: number): void {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    if (EMBEDDED_STALE_CHANNELS.has(channel) && entry.connection !== connection) {
+      throw new Error('Connection changed. Close and reopen this review. Unsaved text is kept here.')
+    }
+    if (!REVIEW_CHANNELS.has(channel)) return
+    const target = args[0]
+    const link = typeof target === 'object' && target ? target as ChangeLink : undefined
+    if ((link?.id ?? target) !== entry.link.id || (link?.project !== undefined && link.project !== entry.link.project)) {
+      throw new Error('This review is limited to its selected change')
+    }
   }
 }
 
@@ -40,6 +90,12 @@ export class ReviewWindows<T> {
     const target = args[0]
     const link = typeof target === 'object' && target ? target as ChangeLink : undefined
     if (!entry.context.link || (link?.id ?? target) !== entry.context.link.id || (link?.project !== undefined && link.project !== entry.context.link.project)) throw new Error('This window is limited to its selected change')
-    if (channel === 'gerrit:act' && (args[0] as { type: string }).type !== 'removeReviewer') throw new Error('This board action is unavailable in a review window')
+    if (channel === 'gerrit:act') {
+      const action = args[0] as { type?: unknown; accountId?: unknown } | undefined
+      if (!action || action.type !== 'removeReviewer') throw new Error('This board action is unavailable in a review window')
+      if (typeof action.accountId !== 'number' || !Number.isSafeInteger(action.accountId) || action.accountId < 1) {
+        throw new Error('Invalid account id')
+      }
+    }
   }
 }

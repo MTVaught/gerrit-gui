@@ -183,3 +183,80 @@ test('separate windows keep every selection including duplicates during reversed
   slow.resolve(); await first
   assert.deepEqual(opened, [link, link])
 })
+
+test('cancel and connection generation changes abort in-flight and queued native review selections', async () => {
+  // 1. Queued pending selection is dropped by cancel() before renderer readiness.
+  const f1 = fixture()
+  await f1.navigation.select({ id: 1, project: 'demo' })
+  f1.navigation.cancel()
+  f1.navigation.setReady(true)
+  assert.deepEqual(f1.sent, [])
+
+  // 2. Connection generation change during fetchChange suppresses both delivery and errors.
+  for (const fail of [false, true]) {
+    let gen = 1
+    const slow = deferred<ChangeInfo>()
+    const sent: NativeReviewRequest[] = []
+    const navigation = new NativeReviewNavigation({
+      getConnectionGeneration: () => gen,
+      getSettings: async () => ({ localReview: true }),
+      fetchChange: async () => slow.promise,
+      openWeb: async () => assert.fail('unexpected web open'),
+      show: () => {},
+      send: req => { sent.push(req) },
+    })
+    navigation.setReady(true)
+    const inflight = navigation.select({ id: 1, project: 'demo' })
+    await Promise.resolve()
+    gen = 2
+    if (fail) slow.reject(new Error('stale server error'))
+    else slow.resolve(change)
+    await inflight
+    assert.deepEqual(sent, [])
+  }
+
+  // 3. Connection generation change during getSettings aborts openSeparate and openWeb.
+  for (const separate of [true, false]) {
+    let gen = 1
+    const slowSettings = deferred<{ localReview: boolean; separateReviewWindows?: boolean }>()
+    const opened: ChangeLink[] = []
+    const web: ChangeLink[] = []
+    const navigation = new NativeReviewNavigation({
+      getConnectionGeneration: () => gen,
+      getSettings: () => slowSettings.promise,
+      fetchChange: async () => change,
+      openSeparate: async link => { opened.push(link) },
+      openWeb: async link => { web.push(link) },
+      show: () => {},
+      send: () => assert.fail('unexpected send'),
+    })
+    const inflight = navigation.select({ id: 5, project: 'demo' })
+    gen = 2
+    slowSettings.resolve({ localReview: separate, separateReviewWindows: separate })
+    await inflight
+    assert.deepEqual(opened, [])
+    assert.deepEqual(web, [])
+  }
+})
+
+test('native review selections include connection generation on embedded requests and openSeparate', async () => {
+  const sent: NativeReviewRequest[] = []
+  const separate: Array<{ link: ChangeLink; connection?: number }> = []
+  let useSeparate = false
+  const navigation = new NativeReviewNavigation({
+    getConnectionGeneration: () => 7,
+    getSettings: async () => ({ localReview: true, separateReviewWindows: useSeparate }),
+    fetchChange: async () => change,
+    openWeb: async () => assert.fail('unexpected web'),
+    openSeparate: async (link, connection) => { separate.push({ link, connection }) },
+    show: () => {},
+    send: req => { sent.push(req) },
+  })
+  navigation.setReady(true)
+  await navigation.select({ id: 1, project: 'demo' })
+  assert.equal(sent[0]?.connection, 7)
+
+  useSeparate = true
+  await navigation.select({ id: 2, project: 'demo', patchSet: 3 })
+  assert.deepEqual(separate, [{ link: { id: 2, project: 'demo', patchSet: 3 }, connection: 7 }])
+})

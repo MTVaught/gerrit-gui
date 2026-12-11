@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import http from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -19,15 +20,30 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }, approved
   const file = path.join(directory, 'settings.json')
   const outbound: string[] = []
   const store = fileSettings(file)
+  const connectionScope = new AsyncLocalStorage<number>()
+  let manualConnectionGeneration = 0
+  const currentConnectionGeneration = () => (store.getConnectionGeneration?.() ?? 0) + manualConnectionGeneration
   await store.save({ ...await store.getStatus(), serverUrl: 'https://dummy-gerrit.invalid', username: 'audit-dummy', password: 'audit-dummy-password', projects: [], teams: [] })
   const service = createService(store, async (url) => {
-    outbound.push(String(url))
-    if (String(url).includes('/diff?')) {
+    const href = String(url)
+    outbound.push(href)
+    if (href.includes('/diff?')) {
       return new Response(")]}'\n" + JSON.stringify({ intraline_status: 'OK', content: [{ ab: ['ok'] }] }))
     }
+    if (href.includes('/changes/')) {
+      const qs = new URL(href).searchParams.getAll('q')
+      return new Response(")]}'\n" + JSON.stringify(qs.length > 1 ? qs.map(() => []) : []))
+    }
     return new Response(")]}'\n" + JSON.stringify({ _account_id: 1, username: 'audit-dummy' }))
+  }, {
+    getExpectedConnectionGeneration: () => connectionScope.getStore(),
+    getCurrentConnectionGeneration: currentConnectionGeneration,
   })
-  const { server, launchUrl } = createBrowserServer(service, approvedOrigin)
+  const { server, launchUrl } = createBrowserServer(service, approvedOrigin, {
+    getConnectionGeneration: currentConnectionGeneration,
+    bumpConnectionGeneration: () => { manualConnectionGeneration++ },
+    runWithConnection: (connection, fn) => connectionScope.run(connection, fn),
+  })
   const port = await listen(server)
   t.after(async () => { await close(server); await rm(directory, { recursive: true, force: true }) })
   type Headers = Record<string, string | undefined>
@@ -220,6 +236,73 @@ test('removed account diff preference methods cannot be called over the browser 
     assert.equal(response.status, 404)
   }
   assert.deepEqual(f.outbound, [])
+})
+
+test('browser API pins review calls to X-Gerrit-Review-Connection and rejects stale connection generations', async t => {
+  const f = await fixture(t)
+  const Cookie = await f.login()
+  const initial = await f.request('getSettings', '[]', { Cookie })
+  assert.equal(initial.status, 200)
+  const gen1 = initial.headers['x-gerrit-connection']
+  assert.match(String(gen1), /^\d+$/)
+
+  // Matching generation header is accepted (changeUrl doesn't need outbound fetch).
+  const ok = await f.request('changeUrl', JSON.stringify([{ id: 42, project: 'demo' }]), { Cookie, 'X-Gerrit-Review-Connection': String(gen1) })
+  assert.equal(ok.status, 200)
+
+  // Malformed generation header is rejected.
+  const malformed = await f.request('changeUrl', JSON.stringify([{ id: 42, project: 'demo' }]), { Cookie, 'X-Gerrit-Review-Connection': 'bad' })
+  assert.equal(malformed.status, 409)
+
+  // Switch credentials -> connection generation advances.
+  const status = await f.store.getStatus()
+  const switched = await f.request('saveSettings', JSON.stringify([{ ...status, serverUrl: 'https://other-gerrit.invalid', password: 'new-password' }]), { Cookie })
+  assert.equal(switched.status, 200)
+  const gen2 = switched.headers['x-gerrit-connection']
+  assert.notEqual(gen2, gen1)
+
+  // Stale review autosave/mutation with old generation header is rejected with 409 before hitting Gerrit.
+  const stale = await f.request('saveReviewDraft', JSON.stringify([42, 1, { path: 'a.ts', message: 'secret from server A' }]), { Cookie, 'X-Gerrit-Review-Connection': String(gen1) })
+  assert.equal(stale.status, 409)
+  assert.match(stale.body, /Connection changed/)
+  assert.deepEqual(f.outbound, [])
+})
+
+test('browser API shares connection generation across setPretend and Service without desync', async t => {
+  const f = await fixture(t)
+  const Cookie = await f.login()
+  const before = await f.request('testConnection', '[]', { Cookie })
+  assert.equal(before.status, 200)
+  const gen1 = before.headers['x-gerrit-connection']
+
+  const pretendOn = await f.request('setPretend', JSON.stringify(['audit-dummy']), { Cookie })
+  assert.equal(pretendOn.status, 200)
+  const gen2 = pretendOn.headers['x-gerrit-connection']
+  assert.notEqual(gen2, gen1)
+
+  // Subsequent Gerrit calls succeed under the bumped shared generation (no desync self-DoS).
+  const after = await f.request('testConnection', '[]', { Cookie })
+  assert.equal(after.status, 200)
+  assert.equal(after.headers['x-gerrit-connection'], gen2)
+
+  // Stale pre-pretend review writes are rejected with 409.
+  const stale = await f.request('saveReviewDraft', JSON.stringify([42, 1, { path: 'a.ts', message: 'stale' }]), { Cookie, 'X-Gerrit-Review-Connection': String(gen1) })
+  assert.equal(stale.status, 409)
+})
+
+test('browser API attaches connection generation to fetchDashboard responses', async t => {
+  const f = await fixture(t)
+  const Cookie = await f.login()
+  const res = await f.request('fetchDashboard', '[]', { Cookie })
+  assert.equal(res.status, 200)
+  const body = JSON.parse(res.body) as { connection?: number }
+  assert.equal(body.connection, Number(res.headers['x-gerrit-connection']))
+
+  // Mutating board/review actions fail closed with 409 when X-Gerrit-Review-Connection is missing or stale.
+  const unpinned = await f.request('act', JSON.stringify([{ type: 'setPrivate', id: 42, private: false }]), { Cookie })
+  assert.equal(unpinned.status, 409)
+  const staleAct = await f.request('act', JSON.stringify([{ type: 'setPrivate', id: 42, private: false }]), { Cookie, 'X-Gerrit-Review-Connection': String(Number(res.headers['x-gerrit-connection']) + 99) })
+  assert.equal(staleAct.status, 409)
 })
 
 test('reviewDiff forwards intraline and whitespace policy and rejects invalid whitespace over the browser API', async t => {

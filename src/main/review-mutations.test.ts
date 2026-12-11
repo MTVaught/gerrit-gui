@@ -42,3 +42,11 @@ test('concurrent stale draft updates and late autosave after publication are rej
   await mutations.run([42], 1, () => 1, async () => { drafts = [] })
   assert.throws(() => requireDraftVersion(drafts, 'd1', current), /Draft conflict/)
 })
+
+test('skipWindowId is forwarded so originating board actions do not self-echo', async () => {
+  const seen: Array<{ id: number; skipWindowId?: number }> = []
+  const mutations = new ReviewMutations((id, _c, _g, skipWindowId) => seen.push({ id, skipWindowId }))
+  await mutations.run([7], 1, () => 1, async () => undefined, 99)
+  await mutations.run([7], 1, () => 1, async () => undefined)
+  assert.deepEqual(seen, [{ id: 7, skipWindowId: 99 }, { id: 7, skipWindowId: undefined }])
+})

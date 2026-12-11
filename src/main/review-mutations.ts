@@ -3,10 +3,10 @@ export class ReviewMutations {
   private tails = new Map<number, Promise<unknown>>()
   private generation = 0
   private active = new Map<number, number>()
-  private readonly notify: (id: number, connection: number, generation: number) => void
-  constructor(notify: (id: number, connection: number, generation: number) => void) { this.notify = notify }
+  private readonly notify: (id: number, connection: number, generation: number, skipWindowId?: number) => void
+  constructor(notify: (id: number, connection: number, generation: number, skipWindowId?: number) => void) { this.notify = notify }
   busy(id: number): boolean { return (this.active.get(id) ?? 0) > 0 }
-  async run<T>(ids: number[], connection: number, current: () => number, write: () => Promise<T>): Promise<T> {
+  async run<T>(ids: number[], connection: number, current: () => number, write: () => Promise<T>, skipWindowId?: number): Promise<T> {
     const unique = [...new Set(ids)]
     const previous = unique.map(id => this.tails.get(id))
     for (const id of unique) this.active.set(id, (this.active.get(id) ?? 0) + 1)
@@ -14,7 +14,7 @@ export class ReviewMutations {
       await Promise.all(previous)
       if (current() !== connection) throw new Error('Connection changed. Close and reopen this review.')
       const result = await write()
-      if (current() === connection) for (const id of unique) this.notify(id, connection, ++this.generation)
+      if (current() === connection) for (const id of unique) this.notify(id, connection, ++this.generation, skipWindowId)
       return result
     })()
     const tail = operation.catch(() => undefined)

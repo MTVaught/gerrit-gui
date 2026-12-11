@@ -74,7 +74,7 @@ export interface ReviewEditorHandle { outline(): void; blame(): void; highlightC
 export interface EditorCommentLocation { pane: 'original' | 'modified'; line: number; range?: CommentRange; existing?: boolean }
 export interface ReviewEditorSession { editor: monaco.editor.IStandaloneDiffEditor | null; originalHidden?: boolean }
 
-export default function ReviewEditor({ file, serverDiff, link, preferences, theme, commentsVisible, onReady, onComment, markers, ref, session }: { theme: 'light' | 'dark'; link: ChangeLink; commentsVisible: boolean; markers: { range?: CommentRange; pane: 'original' | 'modified'; line: number; draft: boolean; unresolved: boolean }[]; onComment: (location: EditorCommentLocation) => void; file: LoadedReviewFile; serverDiff: ReviewFileDiff; preferences: ReviewPreferences; onReady: () => void; ref?: Ref<ReviewEditorHandle>; session: ReviewEditorSession }) {
+export default function ReviewEditor({ file, serverDiff, link, preferences, theme, commentsVisible, onReady, onComment, markers, ref, session, blocked = false }: { blocked?: boolean; theme: 'light' | 'dark'; link: ChangeLink; commentsVisible: boolean; markers: { range?: CommentRange; pane: 'original' | 'modified'; line: number; draft: boolean; unresolved: boolean }[]; onComment: (location: EditorCommentLocation) => void; file: LoadedReviewFile; serverDiff: ReviewFileDiff; preferences: ReviewPreferences; onReady: () => void; ref?: Ref<ReviewEditorHandle>; session: ReviewEditorSession }) {
   useLayoutEffect(() => { monaco.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs') }, [theme])
   const serverDiffRef = useRef(serverDiff)
   serverDiffRef.current = serverDiff
@@ -87,6 +87,7 @@ export default function ReviewEditor({ file, serverDiff, link, preferences, them
   useEffect(() => { toolDialog.current?.showModal() }, [tool])
   async function toggleBlame() {
     if (showBlame) { setTool(null); setShowBlame(false); return }
+    if (blocked && !file.blame) return
     setShowBlame(true); setTool('blame'); setToolError(''); setBlames(null)
     try { const data = file.blame ?? await api.reviewBlame(link, file.path); file.blame = data; setBlames(data) } catch (e) { setToolError((e as Error).message) }
   }
