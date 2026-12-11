@@ -39,6 +39,178 @@ test('incomplete and binary diffs fail instead of pretending to show the whole f
   }
 })
 
+test('whole-file skip under whitespace ignore recovers full file via IGNORE_NONE', async () => {
+  const requests: URL[] = []
+  const g = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const parsed = new URL(url)
+    requests.push(parsed)
+    const ws = parsed.searchParams.get('whitespace')
+    if (ws !== 'IGNORE_NONE') {
+      return new Response(")]}'\n" + JSON.stringify({
+        meta_a: { name: 'src/ws.ts', lines: 4 },
+        meta_b: { name: 'src/ws.ts', lines: 4 },
+        intraline_status: 'OK',
+        content: [{ skip: 4 }],
+      }))
+    }
+    return new Response(")]}'\n" + JSON.stringify({
+      meta_a: { name: 'src/ws.ts', lines: 4 },
+      meta_b: { name: 'src/ws.ts', lines: 4 },
+      intraline_status: 'OK',
+      content: [
+        { ab: ['function f() {'] },
+        { a: ['  return 1  '], b: ['\treturn 1'], edit_a: [[0, 2], [8, 2]], edit_b: [[0, 1]] },
+        { ab: ['}', ''] },
+      ],
+    }))
+  })
+  const link = { id: 42, project: 'test', patchSet: 5, basePatchSet: 2 }
+  for (const mode of ['IGNORE_LEADING_AND_TRAILING', 'IGNORE_ALL'] as const) {
+    const diff = await g.diff(link, 'src/ws.ts', mode)
+    assert.deepEqual(diff.content, [
+      { ab: ['function f() {'] },
+      { common: true, a: ['  return 1  '], b: ['\treturn 1'] },
+      { ab: ['}', ''] },
+    ])
+  }
+  assert.deepEqual(
+    requests.map((u) => [u.searchParams.get('base'), u.searchParams.get('whitespace')]),
+    [
+      ['2', 'IGNORE_LEADING_AND_TRAILING'],
+      ['2', 'IGNORE_NONE'],
+      ['2', 'IGNORE_ALL'],
+      ['2', 'IGNORE_NONE'],
+    ],
+  )
+})
+
+test('whole-file skip under whitespace ignore handles IGNORE_NONE line misalignment and trailing-only policy', async () => {
+  const g = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const ws = new URL(url).searchParams.get('whitespace')
+    if (ws !== 'IGNORE_NONE') return new Response(JSON.stringify({ meta_a: { name: 'a.ts', lines: 2 }, meta_b: { name: 'a.ts', lines: 2 }, content: [{ skip: 2 }] }))
+    return new Response(JSON.stringify({
+      meta_a: { name: 'a.ts', lines: 2 },
+      meta_b: { name: 'a.ts', lines: 2 },
+      content: [{ a: ['  a'] }, { ab: ['a'] }, { b: ['  a'] }],
+    }))
+  })
+  const diff = await g.diff({ id: 7, project: 'demo', patchSet: 3, basePatchSet: 1 }, 'a.ts', 'IGNORE_ALL')
+  assert.deepEqual(diff.content, [{ common: true, a: ['  a', 'a'], b: ['a', '  a'] }])
+
+  const trailing = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const ws = new URL(url).searchParams.get('whitespace')
+    if (ws === 'IGNORE_TRAILING') return new Response(JSON.stringify({ meta_a: { name: 'b.ts', lines: 2 }, meta_b: { name: 'b.ts', lines: 2 }, content: [{ skip: 2 }] }))
+    return new Response(JSON.stringify({
+      meta_a: { name: 'b.ts', lines: 2 },
+      meta_b: { name: 'b.ts', lines: 2 },
+      content: [{ a: ['const x = 1   \r'], b: ['const x = 1'] }, { ab: [''] }],
+    }))
+  })
+  const trailingDiff = await trailing.diff({ id: 7, project: 'demo', patchSet: 3, basePatchSet: 1 }, 'b.ts', 'IGNORE_TRAILING')
+  assert.deepEqual(trailingDiff.content, [
+    { common: true, a: ['const x = 1   \r'], b: ['const x = 1'] },
+    { ab: [''] },
+  ])
+})
+
+test('whole-file skip on rebased patchset comparison preserves rebase edits while hiding whitespace-only edits', async () => {
+  const g = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const ws = new URL(url).searchParams.get('whitespace')
+    if (ws !== 'IGNORE_NONE') {
+      // Gerrit drops allDueToRebase files when whitespace edits disappear, yielding whole-file skip with unequal meta line counts.
+      return new Response(JSON.stringify({
+        meta_a: { name: 'rebased.ts', lines: 4 },
+        meta_b: { name: 'rebased.ts', lines: 6 },
+        content: [{ skip: 4 }],
+      }))
+    }
+    return new Response(JSON.stringify({
+      meta_a: { name: 'rebased.ts', lines: 4 },
+      meta_b: { name: 'rebased.ts', lines: 6 },
+      content: [
+        { b: ['// upstream 1', '// upstream 2'], due_to_rebase: true },
+        { ab: ['function f() {'] },
+        { a: ['  return 1'], b: ['    return 1'], edit_a: [[0, 2]], edit_b: [[0, 4]] },
+        { ab: ['}', ''] },
+      ],
+    }))
+  })
+  const diff = await g.diff({ id: 10, project: 'demo', patchSet: 4, basePatchSet: 2 }, 'rebased.ts', 'IGNORE_ALL')
+  assert.deepEqual(diff.content, [
+    { b: ['// upstream 1', '// upstream 2'], due_to_rebase: true },
+    { ab: ['function f() {'] },
+    { common: true, a: ['  return 1'], b: ['    return 1'] },
+    { ab: ['}', ''] },
+  ])
+})
+
+test('whole-file skip on identical patchset-to-patchset file falls back to revision content only when bytes match', async () => {
+  const body = 'line 1\nline 2\n'
+  const b64 = Buffer.from(body, 'utf8').toString('base64')
+  const g = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const pathname = decodeURIComponent(new URL(url).pathname)
+    if (pathname.endsWith('/diff')) {
+      return new Response(JSON.stringify({
+        meta_a: { name: 'old/mode.sh', lines: 3 },
+        meta_b: { name: 'new/mode.sh', lines: 3 },
+        content: [{ skip: 3 }],
+      }))
+    }
+    if (pathname === '/a/changes/9/revisions/1/files/old/mode.sh/content') return new Response(b64)
+    if (pathname === '/a/changes/9/revisions/2/files/new/mode.sh/content') return new Response(b64)
+    return new Response('not found', { status: 404 })
+  })
+  const diff = await g.diff({ id: 9, project: 'demo', patchSet: 2, basePatchSet: 1 }, 'new/mode.sh', 'IGNORE_NONE')
+  assert.deepEqual(diff.content, [{ ab: ['line 1', 'line 2', ''] }])
+
+  // Different content (e.g. Gerrit diff timeout) must still fail instead of pretending the file is unchanged.
+  const differing = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const pathname = decodeURIComponent(new URL(url).pathname)
+    if (pathname.endsWith('/diff')) {
+      return new Response(JSON.stringify({
+        meta_a: { name: 'huge.ts', lines: 2 },
+        meta_b: { name: 'huge.ts', lines: 2 },
+        content: [{ skip: 2 }],
+      }))
+    }
+    if (pathname.includes('/revisions/1/')) return new Response(Buffer.from('a\n', 'utf8').toString('base64'))
+    return new Response(Buffer.from('b\n', 'utf8').toString('base64'))
+  })
+  await assert.rejects(
+    differing.diff({ id: 9, project: 'demo', patchSet: 2, basePatchSet: 1 }, 'huge.ts', 'IGNORE_NONE'),
+    /Gerrit did not return the full file/,
+  )
+
+  // Partial skip must still reject without retrying.
+  let partialCalls = 0
+  const partial = new GerritClient('https://gerrit.test', 'alice', 'test', async () => {
+    partialCalls++
+    return new Response(JSON.stringify({ content: [{ ab: ['keep'] }, { skip: 5 }] }))
+  })
+  await assert.rejects(
+    partial.diff({ id: 9, project: 'demo', patchSet: 2, basePatchSet: 1 }, 'partial.ts', 'IGNORE_ALL'),
+    /Gerrit did not return the full file/,
+  )
+  assert.equal(partialCalls, 1)
+
+  // Magic paths must not use /content fallback since /content omits commit headers.
+  const commitMsg = new GerritClient('https://gerrit.test', 'alice', 'test', async (url) => {
+    const pathname = decodeURIComponent(new URL(url).pathname)
+    if (pathname.endsWith('/diff')) {
+      return new Response(JSON.stringify({
+        meta_a: { name: '/COMMIT_MSG', lines: 2 },
+        meta_b: { name: '/COMMIT_MSG', lines: 2 },
+        content: [{ skip: 2 }],
+      }))
+    }
+    throw new Error(`unexpected request: ${pathname}`)
+  })
+  await assert.rejects(
+    commitMsg.diff({ id: 9, project: 'demo', patchSet: 2, basePatchSet: 1 }, '/COMMIT_MSG', 'IGNORE_NONE'),
+    /Gerrit did not return the full file/,
+  )
+})
+
 test('beta defaults off and persists opt-in across reopening settings', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'review-settings-'))
   try {
