@@ -135,7 +135,7 @@ export class TrayController {
       if (process.platform === 'darwin') this.tray.setTitle('')
     } else if (process.platform === 'darwin') {
       // Pills or glyph text replace the icon; the icon alone means nothing is pending.
-      const title = payload.style === 'glyph' ? glyphTitle(payload.counts, payload.showZeroCounts) : ''
+      const title = payload.style === 'glyph' ? glyphTitle(payload.counts, payload.showZeroCounts, payload.trayCategories) : ''
       if (payload.style === 'color' && payload.strip) {
         this.tray.setTitle('')
         this.strip = payload.strip

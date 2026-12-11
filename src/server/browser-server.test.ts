@@ -27,6 +27,9 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }, approved
   const service = createService(store, async (url) => {
     const href = String(url)
     outbound.push(href)
+    if (href.includes('/diff?')) {
+      return new Response(")]}'\n" + JSON.stringify({ intraline_status: 'OK', content: [{ ab: ['ok'] }] }))
+    }
     if (href.includes('/changes/')) {
       const qs = new URL(href).searchParams.getAll('q')
       return new Response(")]}'\n" + JSON.stringify(qs.length > 1 ? qs.map(() => []) : []))
@@ -300,4 +303,23 @@ test('browser API attaches connection generation to fetchDashboard responses', a
   assert.equal(unpinned.status, 409)
   const staleAct = await f.request('act', JSON.stringify([{ type: 'setPrivate', id: 42, private: false }]), { Cookie, 'X-Gerrit-Review-Connection': String(Number(res.headers['x-gerrit-connection']) + 99) })
   assert.equal(staleAct.status, 409)
+})
+
+test('reviewDiff forwards intraline and whitespace policy and rejects invalid whitespace over the browser API', async t => {
+  const f = await fixture(t)
+  const Cookie = await f.login()
+  const link = { id: 42, project: 'demo', patchSet: 3 }
+  const ok = await f.request('reviewDiff', JSON.stringify([link, 'src/app.ts', 'IGNORE_ALL']), { Cookie })
+  assert.equal(ok.status, 200)
+  const url = new URL(f.outbound[0]!)
+  assert.equal(url.searchParams.get('context'), 'ALL')
+  assert.equal(url.searchParams.get('intraline'), 'true')
+  assert.equal(url.searchParams.get('whitespace'), 'IGNORE_ALL')
+
+  for (const invalid of ['', 'IGNORE_UNKNOWN']) {
+    const bad = await f.request('reviewDiff', JSON.stringify([link, 'src/app.ts', invalid]), { Cookie })
+    assert.equal(bad.status, 500)
+    assert.match(bad.body, /Invalid whitespace policy/)
+  }
+  assert.equal(f.outbound.length, 1, 'invalid whitespace fails before hitting Gerrit')
 })

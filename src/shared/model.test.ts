@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ACTION_CATEGORIES, NO_TEAMS, accountKeys, accountMatches, allMembers, defaultTeamPick, normalizeTeams, normalizePrimaryTeam, storedTeams, teamMembers, teamPicks, teamTabLabel, watchedTeams, type TeamSetup, requestedPatchSets, requestedPatchSetsValue, preferredKey, actionCounts, actionMenu, addMerger, cardGroups, classify, classifyAll, dashboardQueries, describeActions, filterViews, glyphTitle, groupByChangeId, groupsFor, isExternalReview, linkedSlackUrl, slackTag, slackTags, slackUrl, slackDeepLink, normalizeSlackWorkspaces, slackWorkspacesReflect, isSlackTeamId, isTaggedReviewer, isTeamReview, isVisibleOnBoard, lastReviewedPatchSet, votedOnPatchSet, mergeWaitsOnMe, mergerTag, changeNumberOf, explainView, mergerTags, mergersFor, mergersReflect, normalizeMergers, normalizeTeam, ownersOf, primaryReviewerKeys, projectMatches, requestedMerger, reviewLink, reviewerTag, reviewerTags, reviewerTagsFor, shortChangeId, sortByBranch, sortViews, sequenceTally, stateTally, unseenLines, tabCounts, tabSegments, urgency, pastDraft, withChange, type ViewFilter, parentLinks, relatedSets, sequenceChains, sequenceCards, chainStepStatus, chainViews, sequenceCandidates, relatedSetOf, chainTitle, nextInChain, chainLeads } from './model.ts'
+import { ACTION_CATEGORIES, DEFAULT_TRAY_CATEGORIES, NO_TEAMS, accountKeys, accountMatches, allMembers, defaultTeamPick, normalizeTeams, normalizePrimaryTeam, normalizeTrayCategories, storedTeams, teamMembers, teamPicks, teamTabLabel, totalActions, visibleCategories, watchedTeams, type TeamSetup, requestedPatchSets, requestedPatchSetsValue, preferredKey, actionCounts, actionMenu, addMerger, cardGroups, classify, classifyAll, dashboardQueries, describeActions, filterViews, glyphTitle, groupByChangeId, groupsFor, isExternalReview, linkedSlackUrl, slackTag, slackTags, slackUrl, slackDeepLink, normalizeSlackWorkspaces, slackWorkspacesReflect, isSlackTeamId, isTaggedReviewer, isTeamReview, isVisibleOnBoard, lastReviewedPatchSet, votedOnPatchSet, mergeWaitsOnMe, mergerTag, changeNumberOf, explainView, mergerTags, mergersFor, mergersReflect, normalizeMergers, normalizeTeam, ownersOf, primaryReviewerKeys, projectMatches, requestedMerger, reviewLink, reviewerTag, reviewerTags, reviewerTagsFor, shortChangeId, sortByBranch, sortViews, sequenceTally, stateTally, unseenLines, tabCounts, tabSegments, urgency, pastDraft, withChange, type ViewFilter, parentLinks, relatedSets, sequenceChains, sequenceCards, chainStepStatus, chainViews, sequenceCandidates, relatedSetOf, chainTitle, nextInChain, chainLeads } from './model.ts'
 import { IN_PERSON_REVIEW_KEY, READY_TO_MERGE_KEY, REVIEW_REQUESTED_KEY } from './constants.ts'
 import { STATE_COLORS, WORKFLOW_COLORS } from './workflow-colors.ts'
 import type { AccountInfo, ChangeInfo, ChangeMessageInfo } from './types.ts'
@@ -807,6 +807,26 @@ test('summaries skip empty categories', () => {
   assert.equal(glyphTitle({ review: 3, fix: 0, ready: 0, merge: 2 }, true), '\u25c9 3  \u270e 0  \u25c6 0  \u21e7 2')
   // Merge stays hidden at zero even with showZero: most users never have +2 rights.
   assert.equal(glyphTitle({ review: 0, fix: 0, ready: 0, merge: 0 }, true), '\u25c9 0  \u270e 0  \u25c6 0')
+})
+
+test('tray categories normalize with all enabled by default and filter menu bar visibility only', () => {
+  assert.deepEqual(normalizeTrayCategories(undefined), [...DEFAULT_TRAY_CATEGORIES])
+  assert.deepEqual(normalizeTrayCategories(null), ['review', 'fix', 'ready', 'merge'])
+  assert.deepEqual(normalizeTrayCategories([]), [])
+  assert.deepEqual(normalizeTrayCategories(['merge', 'review', 'bogus', 'review']), ['review', 'merge'])
+
+  const counts = { review: 2, fix: 5, ready: 1, merge: 1 }
+  assert.deepEqual(visibleCategories(counts, false, ['review', 'ready', 'merge']).map((k) => k.id), ['review', 'ready', 'merge'])
+  assert.equal(glyphTitle(counts, false, ['review', 'ready', 'merge']), '\u25c9 2  \u25c6 1  \u21e7 1')
+  // Disabled categories stay hidden even when showZero is enabled.
+  assert.deepEqual(visibleCategories({ review: 0, fix: 0, ready: 0, merge: 0 }, true, ['review', 'ready']).map((k) => k.id), ['review', 'ready'])
+  assert.equal(glyphTitle({ review: 0, fix: 0, ready: 0, merge: 0 }, true, ['review', 'ready']), '\u25c9 0  \u25c6 0')
+  // Disabling every category leaves no visible indicators even with pending work or showZero.
+  assert.deepEqual(visibleCategories(counts, true, []), [])
+  assert.equal(glyphTitle(counts, true, []), '')
+  // Total and tooltip summary remain unaffected.
+  assert.equal(totalActions(counts), 9)
+  assert.equal(describeActions(counts), 'Needs Review 2, Needs Changes 5, Approved 1, Ready to Merge 1')
 })
 
 test('sortViews: most recent update first, then oldest review first', () => {

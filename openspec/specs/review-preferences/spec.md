@@ -122,19 +122,19 @@ A failed preference write SHALL produce an accessible error and retain the last 
 - **THEN** the latest successful value remains active and persisted
 - **AND** a late result cannot restore an older choice or discard an edit to another field
 
-### Requirement: Whitespace filtering across changed chunks
+### Requirement: Whitespace filtering via Gerrit server diff
 
-The review SHALL apply the selected whitespace policy consistently when Gerrit supplies a replacement in one chunk or adjacent deletion and insertion chunks. All and Leading and trailing SHALL suppress highlights for leading tab changes. None and Trailing SHALL retain highlights for leading tab changes. Preference edits SHALL use the loaded content without another diff request.
+The review SHALL request diffs from Gerrit's `/diff` endpoint with `context=ALL`, `intraline=true`, and the selected `whitespace` policy (`IGNORE_NONE`, `IGNORE_TRAILING`, `IGNORE_LEADING_AND_TRAILING`, or `IGNORE_ALL`), and render Gerrit's returned chunks, `common` whitespace-ignored regions, and `edit_a`/`edit_b` intraline highlights directly. Diff responses SHALL be cached per `(comparison, path, whitespace)` so revisiting a file or whitespace policy does not issue another diff request, and changing `Ignore Whitespace` on an open file SHALL update the editor in place without losing scroll position or drafts.
 
 #### Scenario: A block gains one leading tab
 
 - **GIVEN** every line in a code block gains one leading tab
-- **AND** Gerrit supplies the edit as one replacement chunk or separate adjacent chunks in either order
 - **WHEN** the user selects All or Leading and trailing
-- **THEN** the block has no diff highlight
+- **THEN** the review requests and caches Gerrit's diff for that whitespace policy
+- **AND** Gerrit's `common` lines have no diff highlight while preserving each side's original indentation
 - **WHEN** the user selects None or Trailing
 - **THEN** the leading tab changes have diff highlights
-- **AND** changing the preference makes no additional diff content request
+- **AND** switching back to an already-fetched whitespace policy reuses the cached diff without another request
 
 #### Scenario: A loop wraps an existing block
 
@@ -142,13 +142,12 @@ The review SHALL apply the selected whitespace policy consistently when Gerrit s
 - **AND** the statements gain one leading tab
 - **AND** a separate edit changes a value from 2 to 3
 - **WHEN** the user selects All or Leading and trailing
-- **THEN** the new loop header, closing brace, and value edit have diff highlights
+- **THEN** the new loop header, closing brace, and value edit have diff highlights with Gerrit's intraline highlights
 - **AND** the four statements have no diff highlight
-- **AND** the result is the same for combined and separate adjacent replacement chunks
 
-### Requirement: Preserve source locations and comparison boundaries
+### Requirement: Preserve source locations and Gerrit diff parity
 
-Whitespace filtering SHALL preserve displayed source text and source line and column locations. It SHALL retain unchanged Gerrit lines as comparison boundaries so repeated code across those lines cannot hide an insertion or deletion. Rebase highlights SHALL retain their Gerrit classification and cover only edits visible under the selected whitespace policy.
+Whitespace filtering SHALL preserve displayed source text and source line and column locations. It SHALL use Gerrit's server-computed line chunks and intraline spans (`edit_a`/`edit_b`) directly rather than recomputing diffs locally. Rebase highlights SHALL retain their Gerrit classification and cover only non-common edits visible under the selected whitespace policy.
 
 #### Scenario: An indented statement also changes a name
 

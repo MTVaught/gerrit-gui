@@ -2,7 +2,7 @@ import { TooltipButton } from './components/Tooltip.tsx'
 import { useTheme } from './theme.ts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AccountInfo, ChangeAction, ChangeView, DashboardData, SettingsInput, SettingsStatus } from '../../shared/types.ts'
-import { DEFAULT_SORT, EMPTY_FILTER, NO_TEAMS, SORT_OPTIONS, accountKeys, actionCounts, actionMenu, classifyAll, defaultTeamPick, displayName, tabCounts, tabSegments, teamMembers, teamPicks, teamTabLabel, totalActions, type SortId, type TabSegment, type TeamPick, type TeamSetup, type ViewFilter } from '../../shared/model.ts'
+import { DEFAULT_SORT, EMPTY_FILTER, NO_TEAMS, SORT_OPTIONS, accountKeys, actionCounts, actionMenu, classifyAll, defaultTeamPick, displayName, normalizeTrayCategories, tabCounts, tabSegments, teamMembers, teamPicks, teamTabLabel, totalActions, type SortId, type TabSegment, type TeamPick, type TeamSetup, type ViewFilter } from '../../shared/model.ts'
 import { POLL_INTERVAL_MS } from '../../shared/constants.ts'
 import { SettingsPanel } from './components/SettingsPanel.tsx'
 import { Board, groupsFor, type TabId, TABS, visibleTabs } from './components/Board.tsx'
@@ -306,6 +306,7 @@ export function App() {
   const menu = useMemo(() => actionMenu(views), [views])
   const badgeStyle = settings?.badgeStyle ?? 'color'
   const showZeroCounts = settings?.showZeroCounts ?? false
+  const trayCategories = useMemo(() => normalizeTrayCategories(settings?.trayCategories), [settings?.trayCategories])
   const showAppBadge = settings?.showAppBadge ?? true
   const showTrayCounts = settings?.showTrayCounts ?? true
   useEffect(() => {
@@ -318,13 +319,14 @@ export function App() {
       menu,
       style: badgeStyle,
       showZeroCounts,
+      trayCategories,
       showAppBadge,
       showTrayCounts,
       iconDataUrl: renderBadgeIcon(totalActions(actions)),
-      strip: showTrayCounts && badgeStyle === 'color' ? trayStrips(actions, showZeroCounts) : null,
+      strip: showTrayCounts && badgeStyle === 'color' ? trayStrips(actions, showZeroCounts, trayCategories) : null,
       connection: data.connection,
     })
-  }, [actions, menu, badgeStyle, showZeroCounts, showAppBadge, showTrayCounts, data])
+  }, [actions, menu, badgeStyle, showZeroCounts, trayCategories, showAppBadge, showTrayCounts, data])
 
   return (
     <SettingsContext.Provider value={settingsHandle}>

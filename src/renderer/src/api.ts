@@ -125,7 +125,7 @@ function browserApi(): Api {
     previewReviewFix: (id, patchSet, fix) => call('previewReviewFix', [id, patchSet, fix]),
     applyProvidedReviewFix: (id, patchSet, fix) => call('applyProvidedReviewFix', [id, patchSet, fix]),
     reviewFiles: (link) => call('reviewFiles', [link]),
-    reviewDiff: (link, path) => call('reviewDiff', [link, path]),
+    reviewDiff: (link, path, whitespace) => call('reviewDiff', whitespace !== undefined ? [link, path, whitespace] : [link, path]),
     reviewPatchSets: (id) => call('reviewPatchSets', [id]),
     reviewReviewedFiles: (link) => call('reviewReviewedFiles', [link]),
     setReviewFileReviewed: (link, path, reviewed) => call('setReviewFileReviewed', [link, path, reviewed]),

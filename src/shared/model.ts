@@ -923,6 +923,20 @@ export const ACTION_CATEGORIES: readonly ActionCategoryInfo[] = [
   { id: 'merge', label: 'Ready to Merge', color: WORKFLOW_COLORS.merge.solid, glyph: '\u21e7', tab: 'merged' },
 ]
 
+/** Default menu bar / tray categories: every category enabled in canonical order. */
+export const DEFAULT_TRAY_CATEGORIES: readonly ActionCategory[] = ACTION_CATEGORIES.map((k) => k.id)
+
+/**
+ * Normalize the user's enabled menu bar / tray categories: drop unknown entries,
+ * deduplicate, and keep canonical order. Missing or non-array values default to
+ * all categories enabled; an explicit empty array stays empty.
+ */
+export function normalizeTrayCategories(categories?: readonly string[] | null): ActionCategory[] {
+  if (!Array.isArray(categories)) return [...DEFAULT_TRAY_CATEGORIES]
+  const picked = new Set(categories)
+  return ACTION_CATEGORIES.filter((k) => picked.has(k.id)).map((k) => k.id)
+}
+
 /**
  * How many cards wait on this user, by the action they need to take:
  *  review  I am a primary reviewer and the author asked for a pass-around review of the current patch set
@@ -1019,22 +1033,25 @@ export function describeActions(c: ActionCounts): string {
 }
 
 /**
- * Categories to draw in the menu bar: those with something pending, plus,
- * with showZero, the ones a user always has at some point. Merge is left out
- * at zero even then, because only users with +2 rights ever get a merge
- * count, and for everyone else the pill would be a permanent zero.
+ * Categories to draw in the menu bar: those enabled by the user that have
+ * something pending, plus, with showZero, the enabled ones a user always has
+ * at some point. Merge is left out at zero even then, because only users with
+ * +2 rights ever get a merge count, and for everyone else the pill would be a
+ * permanent zero.
  */
-export function visibleCategories(c: ActionCounts, showZero = false): ActionCategoryInfo[] {
-  return ACTION_CATEGORIES.filter((k) => c[k.id] > 0 || (showZero && k.id !== 'merge'))
+export function visibleCategories(c: ActionCounts, showZero = false, enabled?: readonly ActionCategory[]): ActionCategoryInfo[] {
+  const allowed = enabled === undefined ? null : new Set(enabled)
+  return ACTION_CATEGORIES.filter((k) => (allowed === null || allowed.has(k.id)) && (c[k.id] > 0 || (showZero && k.id !== 'merge')))
 }
 
 /**
- * Menu bar title for the glyph style, e.g. "◉ 3  ✎ 1". Zero categories are
- * left out, so it is empty when nothing is pending, unless showZero keeps
- * them in place (merge excepted; see visibleCategories).
+ * Menu bar title for the glyph style, e.g. "◉ 3  ✎ 1". Disabled categories
+ * and zero categories are left out, so it is empty when nothing is pending,
+ * unless showZero keeps enabled ones in place (merge excepted; see
+ * visibleCategories).
  */
-export function glyphTitle(c: ActionCounts, showZero = false): string {
-  return visibleCategories(c, showZero)
+export function glyphTitle(c: ActionCounts, showZero = false, enabled?: readonly ActionCategory[]): string {
+  return visibleCategories(c, showZero, enabled)
     .map((k) => `${k.glyph} ${c[k.id]}`)
     .join('  ')
 }

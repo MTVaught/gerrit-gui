@@ -291,11 +291,26 @@ export type NativeReviewRequest = { requestId: number } & (
 /** How the macOS menu bar item shows the per-category action counts. */
 export type BadgeStyle = 'color' | 'glyph'
 
+export type DiffIntralineSpan = [number, number]
+
+export interface ReviewDiffChunk {
+  ab?: string[]
+  a?: string[]
+  b?: string[]
+  /** Lines considered equal under the requested whitespace policy, retaining both sides' original text. */
+  common?: boolean
+  edit_a?: DiffIntralineSpan[]
+  edit_b?: DiffIntralineSpan[]
+  skip?: number
+  due_to_rebase?: boolean
+}
+
 export interface ReviewDiff {
   meta_a?: { name: string; lines: number }
   meta_b?: { name: string; lines: number }
   binary?: boolean
-  content: { ab?: string[]; a?: string[]; b?: string[]; skip?: number; due_to_rebase?: boolean }[]
+  intraline_status?: 'OK' | 'TIMEOUT' | 'FAILURE'
+  content: ReviewDiffChunk[]
 }
 
 export type TrayClickAction = 'menu' | 'my-reviews'
@@ -316,6 +331,8 @@ export interface Settings {
   badgeStyle: BadgeStyle
   /** Show every category in the menu bar even when its count is zero. */
   showZeroCounts: boolean
+  /** Which action categories show as bubbles or glyphs in the menu bar / tray. Defaults to all categories. */
+  trayCategories: ActionCategory[]
   /**
    * Badge with the total on the app icon: macOS Dock, Linux launcher,
    * Windows taskbar overlay.
@@ -451,6 +468,8 @@ export interface BadgePayload {
   menu: ActionMenu
   style: BadgeStyle
   showZeroCounts: boolean
+  /** Which action categories show in the menu bar strip or glyph title. Defaults to all categories when omitted. */
+  trayCategories?: ActionCategory[]
   showAppBadge: boolean
   showTrayCounts: boolean
   /** Square icon with the total baked in: Windows overlay, Linux tray. */
@@ -517,6 +536,8 @@ export type ChangeAction =
   | { type: 'setWip'; id: number; wip: boolean }
   /** Owner's action: hide the change from everyone not on it, or show it again. */
   | { type: 'setPrivate'; id: number; private: boolean }
+  /** Owner's action: abandon the change in Gerrit, with an optional message. */
+  | { type: 'abandon'; id: number; message?: string }
   | { type: 'hashtag'; id: number; add?: string[]; remove?: string[] }
   /**
    * Owner's action: set which changes form a sequence. The `sequence` tag is

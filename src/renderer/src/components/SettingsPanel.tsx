@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AccountInfo, ChangeInspection, ChangeView, MergerRule, SettingsInput, SettingsStatus, SlackWorkspace, DiffThemePreference, ThemePreference, TrayClickAction } from '../../../shared/types.ts'
+import type { AccountInfo, ActionCategory, ChangeInspection, ChangeView, MergerRule, SettingsInput, SettingsStatus, SlackWorkspace, DiffThemePreference, ThemePreference, TrayClickAction } from '../../../shared/types.ts'
 import { diffThemeOptions } from '../../../shared/theme.ts'
-import { STATE_LABEL, accountKeys, changeNumberOf, classify, displayName, explainView, groupsFor, isSlackTeamId, mergersReflect, preferredKey, slackWorkspacesReflect, teamPicks, teamTabLabel, type TeamSetup } from '../../../shared/model.ts'
+import { ACTION_CATEGORIES, STATE_LABEL, accountKeys, changeNumberOf, classify, displayName, explainView, groupsFor, isSlackTeamId, mergersReflect, normalizeTrayCategories, preferredKey, slackWorkspacesReflect, teamPicks, teamTabLabel, type TeamSetup } from '../../../shared/model.ts'
 import { updateAction, updateButtonLabel, updateSummary } from '../../../shared/update.ts'
 import { api, isBrowserMode } from '../api.ts'
 import { ago } from '../time.ts'
@@ -234,46 +234,85 @@ export function SettingsPanel(props: {
             </p>
           </>
         )}
-        {section === 'menu-bar' && (
-          <>
-            <SettingsChoices
-              name="tray-click"
-              label="When clicked"
-              hint="Right-click always opens the menu."
-              value={s.trayClickAction}
-              options={[
-                { value: 'menu', label: 'Show menu' },
-                { value: 'my-reviews', label: 'Open Needs Review' },
-              ]}
-              onChange={(value) => void apply({ trayClickAction: value as TrayClickAction })}
-            />
-            <SettingsChoices
-              name="tray-appearance"
-              label="Icon appearance"
-              value={s.showTrayCounts ? s.badgeStyle : 'icon'}
-              options={[
-                { value: 'icon', label: 'App icon' },
-                { value: 'color', label: 'Colored counts' },
-                { value: 'glyph', label: 'Glyph counts' },
-              ]}
-              onChange={(value) => void apply(value === 'icon'
-                ? { showTrayCounts: false }
-                : { showTrayCounts: true, badgeStyle: value as 'color' | 'glyph' })}
-            />
-            <SettingsChoices
-              name="tray-zero-counts"
-              label="Empty categories"
-              hint={s.showTrayCounts ? 'Ready to Merge is shown only when needed.' : 'Choose a count style to show empty categories.'}
-              value={s.showZeroCounts ? 'show' : 'hide'}
-              disabled={!s.showTrayCounts}
-              options={[
-                { value: 'hide', label: 'Hide' },
-                { value: 'show', label: 'Keep visible' },
-              ]}
-              onChange={(value) => void apply({ showZeroCounts: value === 'show' })}
-            />
-          </>
-        )}
+        {section === 'menu-bar' && (() => {
+          const enabledTrayCategories = normalizeTrayCategories(s.trayCategories)
+          const enabledSet = new Set(enabledTrayCategories)
+          const toggleTrayCategory = (id: ActionCategory, checked: boolean) => {
+            const next = checked
+              ? normalizeTrayCategories([...enabledTrayCategories, id])
+              : enabledTrayCategories.filter((c) => c !== id)
+            void apply({ trayCategories: next })
+          }
+          const categoryHint = !s.showTrayCounts
+            ? 'Choose a count style to pick visible indicators.'
+            : enabledTrayCategories.length === 0
+              ? 'No indicators selected; the menu bar shows the app icon. All categories still appear in the menu and app icon badge.'
+              : 'Choose which indicators appear in the menu bar. Disabled categories still appear in the menu and app icon badge.'
+          return (
+            <>
+              <SettingsChoices
+                name="tray-click"
+                label="When clicked"
+                hint="Right-click always opens the menu."
+                value={s.trayClickAction}
+                options={[
+                  { value: 'menu', label: 'Show menu' },
+                  { value: 'my-reviews', label: 'Open Needs Review' },
+                ]}
+                onChange={(value) => void apply({ trayClickAction: value as TrayClickAction })}
+              />
+              <SettingsChoices
+                name="tray-appearance"
+                label="Icon appearance"
+                value={s.showTrayCounts ? s.badgeStyle : 'icon'}
+                options={[
+                  { value: 'icon', label: 'App icon' },
+                  { value: 'color', label: 'Colored counts' },
+                  { value: 'glyph', label: 'Glyph counts' },
+                ]}
+                onChange={(value) => void apply(value === 'icon'
+                  ? { showTrayCounts: false }
+                  : { showTrayCounts: true, badgeStyle: value as 'color' | 'glyph' })}
+              />
+              <fieldset className="settings-choice" disabled={!s.showTrayCounts} aria-describedby="tray-categories-hint">
+                <legend>Status indicators</legend>
+                <p id="tray-categories-hint" className="muted small">{categoryHint}</p>
+                <div className="settings-choice-options">
+                  {ACTION_CATEGORIES.map((k) => (
+                    <label key={k.id} className="settings-choice-option">
+                      <input
+                        type="checkbox"
+                        name="tray-categories"
+                        value={k.id}
+                        checked={enabledSet.has(k.id)}
+                        disabled={sync.kind === 'saving'}
+                        onChange={(e) => toggleTrayCategory(k.id, e.target.checked)}
+                      />
+                      {s.badgeStyle === 'glyph' ? (
+                        <span className="tray-category-glyph" aria-hidden="true">{k.glyph}</span>
+                      ) : (
+                        <span className="tray-category-swatch" style={{ background: k.color }} aria-hidden="true" />
+                      )}
+                      {k.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <SettingsChoices
+                name="tray-zero-counts"
+                label="Empty categories"
+                hint={s.showTrayCounts ? 'Ready to Merge is shown only when needed.' : 'Choose a count style to show empty categories.'}
+                value={s.showZeroCounts ? 'show' : 'hide'}
+                disabled={!s.showTrayCounts}
+                options={[
+                  { value: 'hide', label: 'Hide' },
+                  { value: 'show', label: 'Keep visible' },
+                ]}
+                onChange={(value) => void apply({ showZeroCounts: value === 'show' })}
+              />
+            </>
+          )
+        })()}
         {section === 'debug' && (
           <>
             <PretendSection pretend={props.pretend} onPretend={props.onPretend} connected={connected} />

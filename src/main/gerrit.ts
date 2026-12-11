@@ -1,4 +1,5 @@
 import type { ReviewBlame, FixSuggestion, AccountInfo, ChangeInfo, ChangeLink, ReviewDiff, FileInfo, SuggestedReviewerInfo, ReviewComment, DraftCommentInput, SubmitReviewInput } from '../shared/types.ts'
+import { whitespaceOptions, type ReviewWhitespace } from '../shared/review-preferences.ts'
 import { changePath, validateServerUrl } from '../shared/url.ts'
 import { allowLocalTestHttp } from './transport-policy.ts'
 
@@ -6,11 +7,10 @@ const XSSI_PREFIX = ")]}'"
 // Gerrit copies older reviewed flags when a patch set has no review rows.
 // This reserved pseudo-path keeps an explicit empty state without marking a file.
 const UNREVIEWED_MARKER = '/GERRIT_GUI_UNREVIEWED'
-// Permits usernames and email addresses (including Unicode letters) while
-// blocking whitespace, quotes, colons, wildcards, and Gerrit query operators.
 const SAFE_ACCOUNT_KEY = /^[\p{L}\p{N}._%+@-]+$/u
 const REQUEST_TIMEOUT_MS = 30_000
 const MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+const VALID_WHITESPACE = new Set<string>(whitespaceOptions.map(([mode]) => mode))
 
 async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
   const contentLength = Number(res.headers?.get?.('content-length'))
@@ -219,10 +219,11 @@ export class GerritClient {
   }
 
   /** Full context means both sides are complete, including every unchanged line. */
-  async diff(link: ChangeLink, path: string): Promise<ReviewDiff> {
+  async diff(link: ChangeLink, path: string, whitespace: ReviewWhitespace = 'IGNORE_NONE'): Promise<ReviewDiff> {
     const id = requireChangeId(link.id)
     if (!Number.isInteger(link.patchSet) || link.patchSet! < 1) throw new Error('A patch set is required for local review')
-    const query = new URLSearchParams({ context: 'ALL', whitespace: 'IGNORE_NONE' })
+    if (!VALID_WHITESPACE.has(whitespace)) throw new Error(`Invalid whitespace policy: ${String(whitespace)}`)
+    const query = new URLSearchParams({ context: 'ALL', intraline: 'true', whitespace })
     if (link.basePatchSet !== undefined) query.set('base', String(requirePositiveInt(link.basePatchSet, 'base patch set')))
     const diff = await this.req<ReviewDiff>('GET', `/changes/${id}/revisions/${link.patchSet}/files/${encodePathSegment(path, 'file path')}/diff`, undefined, query)
     if (diff.binary) throw new Error('Binary files cannot be displayed in local review. Open this change in Gerrit.')
@@ -306,6 +307,11 @@ export class GerritClient {
   /** Gerrit's private flag: on, only the owner, reviewers and CCs can see the change. */
   setPrivate(id: number, isPrivate: boolean) {
     return this.req<void>('POST', `/changes/${requireChangeId(id)}/${isPrivate ? 'private' : 'private.delete'}`, {})
+  }
+
+  /** Abandon an open change in Gerrit, with an optional reason message. */
+  abandon(id: number, message?: string) {
+    return this.req<ChangeInfo>('POST', `/changes/${requireChangeId(id)}/abandon`, message ? { message } : {})
   }
 
   vote(id: number, label: string, value: number, message?: string) {

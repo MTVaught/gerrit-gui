@@ -14,7 +14,8 @@ import { ReviewButton, previousVote } from './ReviewButton.tsx'
 import { useOwnerReviewOptions } from './OwnerReviewOptions.tsx'
 import { SplitButton } from './SplitButton.tsx'
 import { SlackLink } from './SlackLink.tsx'
-import { actionClass, changeActions } from './actions.ts'
+import { actionClass, changeActions, type ConfirmSpec } from './actions.ts'
+import { ConfirmActionDialog } from './ConfirmActionDialog.tsx'
 import type { Section } from './Board.tsx'
 import { api } from '../api.ts'
 import { TagsButton } from './TagsButton.tsx'
@@ -269,6 +270,7 @@ function LedgerRow(
   const id = c._number
   const open = c.status === 'NEW'
   const [expanded, setExpanded] = useState(false)
+  const [confirming, setConfirming] = useState<ConfirmSpec | null>(null)
   const actions = useOwnerReviewOptions(v, changeActions(v, props.onAct))
   const primary = actions.find((a) => a.primary)
   const rest = actions.filter((a) => a !== primary)
@@ -397,8 +399,13 @@ function LedgerRow(
                   <SplitButton key={a.key} spec={a} small />
                 ) : a.menu ? (
                   // The detail row has room, so the menu's items are plain buttons here.
-                  a.menu.map((m) => (
-                    <button key={m.key} className={actionClass(a, 'sm')} title={m.title} onClick={m.run}>
+                  [...a.menu, ...(a.dangerOptions ?? [])].map((m) => (
+                    <button
+                      key={m.key}
+                      className={actionClass(a, m.danger ? 'sm danger-text' : 'sm')}
+                      title={m.title}
+                      onClick={() => (m.confirm ? setConfirming(m.confirm) : m.run())}
+                    >
                       {m.label}
                     </button>
                   ))
@@ -416,6 +423,7 @@ function LedgerRow(
           </td>
         </tr>
       )}
+      {confirming && <ConfirmActionDialog spec={confirming} onClose={() => setConfirming(null)} />}
     </>
   )
 }

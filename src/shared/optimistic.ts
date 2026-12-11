@@ -136,6 +136,8 @@ export function applyOptimisticAction(change: ChangeInfo, action: ChangeAction, 
       const hashtags = action.private ? updateHashtags(change.hashtags, undefined, [SEQUENCE_TAG]) : change.hashtags
       return { ...change, is_private: action.private, hashtags }
     }
+    case 'abandon':
+      return change._number === action.id ? { ...change, status: 'ABANDONED' } : change
     case 'hashtag': {
       if (change._number !== action.id) return change
       if (action.add?.includes(SEQUENCE_TAG) && change.is_private) return change

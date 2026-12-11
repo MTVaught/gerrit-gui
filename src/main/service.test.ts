@@ -249,6 +249,7 @@ test('session caches eliminate redundant self and account lookups while testConn
     getStatus: async () => ({
       serverUrl: activeCreds.serverUrl, username: activeCreds.username, projects: [], teams: [], primaryTeam: '', mergers: [],
       theme: 'system', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+      trayCategories: ['review', 'fix', 'ready', 'merge'],
       showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
       hasPassword: true, encrypted: true,
     }),
@@ -381,6 +382,7 @@ test('failed testConnection clears self cache and credential changes clear prete
     getStatus: async () => ({
       serverUrl: activeCreds.serverUrl, username: activeCreds.username, projects: [], teams: [], primaryTeam: '', mergers: [],
       theme: 'system', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+      trayCategories: ['review', 'fix', 'ready', 'merge'],
       showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
       hasPassword: true, encrypted: true,
     }),
@@ -418,6 +420,7 @@ test('failed testConnection clears self cache and credential changes clear prete
     serverUrl: 'https://server-b.test', username: 'alice', password: 'pw2',
     projects: [], teams: [], primaryTeam: '', mergers: [],
     theme: 'system', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+    trayCategories: ['review', 'fix', 'ready', 'merge'],
     showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
   })
   assert.equal(await svc.getPretend(), null, 'switching servers clears pretend mode')
@@ -487,6 +490,7 @@ test('same-identity patchSettings preserves pretend mode while server/username c
     getStatus: async () => ({
       serverUrl: activeCreds.serverUrl, username: activeCreds.username, projects: [], teams: [], primaryTeam: '', mergers: [],
       theme: 'system', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+      trayCategories: ['review', 'fix', 'ready', 'merge'],
       showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
       hasPassword: true, encrypted: true,
     }),
@@ -520,6 +524,7 @@ test('concurrent server switch cancels in-flight getCredentials and setPretend b
     getStatus: async () => ({
       serverUrl: activeCreds.serverUrl, username: activeCreds.username, projects: [], teams: [], primaryTeam: '', mergers: [],
       theme: 'system', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+      trayCategories: ['review', 'fix', 'ready', 'merge'],
       showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
       hasPassword: true, encrypted: true,
     }),
@@ -563,6 +568,7 @@ test('concurrent server switch cancels in-flight getCredentials and setPretend b
     getStatus: async () => ({
       serverUrl: 'https://server-a.test', username: 'alice', projects: [], teams: [], primaryTeam: '', mergers: [],
       theme: 'system', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+      trayCategories: ['review', 'fix', 'ready', 'merge'],
       showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
       hasPassword: true, encrypted: true,
     }),
@@ -572,6 +578,7 @@ test('concurrent server switch cancels in-flight getCredentials and setPretend b
   await svc2.saveSettings({
     serverUrl: 'https://server-a.test/', username: ' alice ', projects: [], teams: [], primaryTeam: '', mergers: [],
     theme: 'dark', diffTheme: 'application', localReview: false, badgeStyle: 'color', showZeroCounts: false,
+    trayCategories: ['review', 'fix', 'ready', 'merge'],
     showAppBadge: true, showTrayCounts: true, trayClickAction: 'menu', compactOnTop: true, slackWorkspaces: [],
   })
   assert.deepEqual(await svc2.getPretend(), bob)
@@ -630,4 +637,24 @@ test('same-origin path prefix switch bumps connectionGeneration, clears pretend,
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('abandon posts to Gerrit with an optional message and respects read-only pretend mode', async () => {
+  const writes: { url: string; method: string; body: unknown }[] = []
+  const svc = service(async (url, init) => {
+    if (init.method === 'GET') return new Response(JSON.stringify(bob))
+    writes.push({ url, method: init.method!, body: JSON.parse(String(init.body ?? '{}')) })
+    return new Response(JSON.stringify({ _number: 42, status: 'ABANDONED' }))
+  })
+  await svc.act({ type: 'abandon', id: 42 })
+  await svc.act({ type: 'abandon', id: 42, message: 'No longer needed' })
+  assert.equal(writes.length, 2)
+  assert.ok(writes[0]!.url.endsWith('/changes/42/abandon'))
+  assert.equal(writes[0]!.method, 'POST')
+  assert.deepEqual(writes[0]!.body, {})
+  assert.ok(writes[1]!.url.endsWith('/changes/42/abandon'))
+  assert.deepEqual(writes[1]!.body, { message: 'No longer needed' })
+  await svc.setPretend('bob')
+  await assert.rejects(svc.act({ type: 'abandon', id: 42 }), /read-only/)
+  assert.equal(writes.length, 2)
 })

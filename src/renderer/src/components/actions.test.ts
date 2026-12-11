@@ -79,6 +79,48 @@ test('Request review is a split button: pass-around by default, in-person from t
   assert.deepEqual(sent[0], { type: 'requestReview', id: 1, patchSet: 2, history: [1], clearTags: undefined, inPerson: true })
 })
 
+test('Flags dropdown (Mark WIP / Make private) offers Abandon review for the owner only, with confirmation', async () => {
+  const sent: unknown[] = []
+  const acts = (c: ChangeInfo, user = alice._account_id) => changeActions(classify(c, user), async (a) => void sent.push(a))
+
+  const draft = requested(1, [])
+  draft.hashtags = []
+  draft.reviewers = { REVIEWER: [] }
+  const draftActions = acts(draft)
+  assert.equal(draftActions.find((a) => a.key === 'request')?.dangerOptions, undefined, 'request review dropdown does not carry abandon')
+  const flags = draftActions.find((a) => a.key === 'flags')!
+  assert.deepEqual(
+    flags.menu!.map((m) => m.key),
+    ['wip', 'private'],
+  )
+  assert.deepEqual(
+    flags.dangerOptions!.map((m) => m.key),
+    ['abandon'],
+  )
+  const abandon = flags.dangerOptions![0]!
+  assert.equal(abandon.label, 'Abandon review')
+  assert.equal(abandon.danger, true)
+  assert.ok(abandon.confirm, 'abandon asks for confirmation before mutating Gerrit')
+  await abandon.confirm.run()
+  assert.deepEqual(sent[0], { type: 'abandon', id: 1 })
+  await abandon.confirm.run('Superseded by another change')
+  assert.deepEqual(sent[1], { type: 'abandon', id: 1, message: 'Superseded by another change' })
+
+  // Still offered when a review request is open (Withdraw request state).
+  const openFlags = acts(requested(1, [1])).find((a) => a.key === 'flags')!
+  assert.deepEqual(
+    openFlags.dangerOptions!.map((m) => m.key),
+    ['abandon'],
+  )
+
+  // A non-owner merger who only clears WIP does not get Abandon review.
+  const forMerger = approved({ wip: true, verified: 1 })
+  forMerger.hashtags = ['reviewer:bob', 'ready-to-merge', 'merger:bob']
+  forMerger.custom_keyed_values = { 'ready-to-merge-ps': '1' }
+  const mergerActions = changeActions(classify(forMerger, bob._account_id, NO_TEAMS, ['bob']), async (a) => void sent.push(a))
+  assert.equal(mergerActions.some((a) => a.dangerOptions?.some((m) => m.key === 'abandon')), false)
+})
+
 function inPerson(ps: number, history: number[], messages: ChangeInfo['messages'] = []): ChangeInfo {
   const c = requested(ps, history, messages)
   c.custom_keyed_values!['in-person-review-ps'] = String(ps)

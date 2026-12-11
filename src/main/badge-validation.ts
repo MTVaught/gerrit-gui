@@ -1,4 +1,5 @@
 import type { ActionCategory, ActionCounts, ActionMenu, ActionMenuFamily, ActionMenuMember, BadgePayload, TrayStrip } from '../shared/types.ts'
+import { normalizeTrayCategories } from '../shared/model.ts'
 import { validateReviewLink } from './review-windows.ts'
 
 const CATEGORIES: readonly ActionCategory[] = ['review', 'fix', 'ready', 'merge']
@@ -118,6 +119,13 @@ export function validateBadgePayload(input: unknown): BadgePayload | null {
     if (!light || !dark) return null
     strip = { light, dark }
   }
+  let trayCategories: ActionCategory[] | undefined
+  if (input.trayCategories !== undefined) {
+    if (!Array.isArray(input.trayCategories) || input.trayCategories.length > 20 || input.trayCategories.some(v => typeof v !== 'string')) {
+      return null
+    }
+    trayCategories = normalizeTrayCategories(input.trayCategories)
+  }
   if (input.connection !== undefined && (typeof input.connection !== 'number' || !Number.isSafeInteger(input.connection) || input.connection < 0)) {
     return null
   }
@@ -126,6 +134,7 @@ export function validateBadgePayload(input: unknown): BadgePayload | null {
     menu,
     style: input.style,
     showZeroCounts: input.showZeroCounts,
+    ...(trayCategories !== undefined ? { trayCategories } : {}),
     showAppBadge: input.showAppBadge,
     showTrayCounts: input.showTrayCounts,
     iconDataUrl: input.iconDataUrl,

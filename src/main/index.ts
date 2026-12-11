@@ -316,7 +316,7 @@ function registerIpc(): void {
   ipc.handle('gerrit:previewReviewFix', (_e, id: number, patchSet: number, fix: import('../shared/types.ts').FixSuggestion) => service.previewReviewFix(id, patchSet, fix))
   ipc.handle('gerrit:applyProvidedReviewFix', (_e, id: number, patchSet: number, fix: import('../shared/types.ts').FixSuggestion) => service.applyProvidedReviewFix(id, patchSet, fix))
   ipc.handle('gerrit:reviewFiles', (_e, link: ChangeLink) => service.reviewFiles(link))
-  ipc.handle('gerrit:reviewDiff', (_e, link: ChangeLink, path: string) => service.reviewDiff(link, path))
+  ipc.handle('gerrit:reviewDiff', (_e, link: ChangeLink, path: string, whitespace?: import('../shared/review-preferences.ts').ReviewWhitespace) => service.reviewDiff(link, path, whitespace))
   ipc.handle('gerrit:reviewCommentPositions', (_e, link: ChangeLink) => service.reviewCommentPositions(link))
   ipc.handle('gerrit:reviewDiscussion', (_e, id: number) => service.reviewDiscussion(id))
   ipc.handle('gerrit:saveReviewDraft', (_e, id: number, patchSet: number, input: import('../shared/types.ts').DraftCommentInput) => service.saveReviewDraft(id, patchSet, input))

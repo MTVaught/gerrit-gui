@@ -6,6 +6,7 @@ import { GerritClient, GerritError, type FetchLike } from './gerrit.ts'
 import { clearDeltaCache, fetchChange, fetchDashboard } from './dashboard.ts'
 import { IN_PERSON_REVIEW_KEY, READY_TO_MERGE_KEY, READY_TO_MERGE_TAG, REVIEW_REQUESTED_KEY, SEQUENCE_TAG } from '../shared/constants.ts'
 import { accountKey, accountKeys, mergerTag, preferredKey, requestedPatchSetsValue, reviewerTag, teamMembers } from '../shared/model.ts'
+import type { ReviewWhitespace } from '../shared/review-preferences.ts'
 import { normalizeServerUrl } from '../shared/url.ts'
 import { allowLocalTestHttp } from './transport-policy.ts'
 import type {
@@ -55,7 +56,7 @@ export interface Service {
   previewReviewFix(id: number, patchSet: number, fix: FixSuggestion): Promise<Record<string, ReviewDiff>>
   applyProvidedReviewFix(id: number, patchSet: number, fix: FixSuggestion): Promise<void>
   reviewFiles(link: ChangeLink): Promise<Record<string, FileInfo>>
-  reviewDiff(link: ChangeLink, path: string): Promise<ReviewDiff>
+  reviewDiff(link: ChangeLink, path: string, whitespace?: ReviewWhitespace): Promise<ReviewDiff>
   reviewPatchSets(id: number): Promise<number[]>
   reviewReviewedFiles(link: ChangeLink): Promise<string[]>
   setReviewFileReviewed(link: ChangeLink, path: string, reviewed: boolean): Promise<void>
@@ -402,7 +403,7 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike, option
     previewReviewFix: async (id, patchSet, fix) => (await client()).previewFix(id, patchSet, fix),
     applyProvidedReviewFix: (id, patchSet, fix) => withWrite(async () => (await client()).applyProvidedFix(id, patchSet, fix)),
     reviewFiles: async (link) => (await client()).files(link.id, link.patchSet!, link.basePatchSet),
-    reviewDiff: async (link, path) => (await client()).diff(link, path),
+    reviewDiff: async (link, path, whitespace) => (await client()).diff(link, path, whitespace),
     reviewPatchSets: async (id) => Object.values((await (await client()).change(id)).revisions ?? {}).map((r) => r._number).sort((a, b) => a - b),
     reviewReviewedFiles: async (link) => (await client()).reviewedFiles(link),
     setReviewFileReviewed: (link, path, reviewed) => withWrite(async () => (await client()).setFileReviewed(link, path, reviewed)),
@@ -481,6 +482,10 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike, option
           case 'setPrivate':
             await g.setPrivate(action.id, action.private)
             if (action.private) await g.setHashtags(action.id, [], [SEQUENCE_TAG])
+            return
+          case 'abandon':
+            if (action.message !== undefined && typeof action.message !== 'string') throw new Error('Invalid abandon message')
+            await g.abandon(requireChangeId(action.id), action.message)
             return
           case 'hashtag':
             if (action.add?.includes(SEQUENCE_TAG) && (await g.change(action.id)).is_private) {

@@ -82,6 +82,16 @@ app.whenReady().then(async () => {
     const before = await highlights()
     assert.equal(before[0].length, 5)
     assert.equal(before[1].length, 7)
+    // Verify Gerrit intraline spans under IGNORE_NONE (tab + '3' on modified retryLimit, '2' on original, no empty markers).
+    const intralineNone = await run(`(() => {
+      const mod = document.querySelector('.modified-in-monaco-diff-editor');
+      const orig = document.querySelector('.original-in-monaco-diff-editor');
+      const retryMod = Array.from(mod.querySelectorAll('.view-lines > .view-line')).find(l => l.textContent.includes('retryLimit'));
+      const retryOrig = Array.from(orig.querySelectorAll('.view-lines > .view-line')).find(l => l.textContent.includes('retryLimit'));
+      const countAt = (root, top, cls) => Array.from(root.querySelectorAll('.view-overlays > div')).filter(d => Math.abs(d.offsetTop - top) < 1).flatMap(d => Array.from(d.querySelectorAll(cls))).length;
+      return { origChars: countAt(orig, retryOrig.offsetTop, '.char-delete'), modChars: countAt(mod, retryMod.offsetTop, '.char-insert'), emptyMarkers: document.querySelectorAll('.diff-range-empty').length };
+    })()`)
+    assert.deepEqual(intralineNone, { origChars: 1, modChars: 2, emptyMarkers: 0 }, 'IGNORE_NONE highlights both leading tab and changed digit without empty markers')
     if (video) recorder = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'x11grab', '-draw_mouse', '1', '-framerate', '20', '-video_size', '1600x1000', '-i', process.env.DISPLAY,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', path.join(output, 'loop-indent-' + theme + '.mp4')], { stdio: ['pipe', 'ignore', 'inherit'] })
     await caption('Linux Electron, simulated Gerrit data. Ignore Whitespace is None. The entire body is highlighted.')
@@ -91,6 +101,15 @@ app.whenReady().then(async () => {
     await until(`document.querySelectorAll('.original-in-monaco-diff-editor .line-delete').length === 1 && document.querySelectorAll('.modified-in-monaco-diff-editor .line-insert').length === 3`)
     const after = await highlights()
     assert.deepEqual(after, [['const retryLimit = 2;'], ['for (const event of events) {', '}', 'const retryLimit = 3;']])
+    const intralineAll = await run(`(() => {
+      const mod = document.querySelector('.modified-in-monaco-diff-editor');
+      const orig = document.querySelector('.original-in-monaco-diff-editor');
+      const retryMod = Array.from(mod.querySelectorAll('.view-lines > .view-line')).find(l => l.textContent.includes('retryLimit'));
+      const retryOrig = Array.from(orig.querySelectorAll('.view-lines > .view-line')).find(l => l.textContent.includes('retryLimit'));
+      const countAt = (root, top, cls) => Array.from(root.querySelectorAll('.view-overlays > div')).filter(d => Math.abs(d.offsetTop - top) < 1).flatMap(d => Array.from(d.querySelectorAll(cls))).length;
+      return { origChars: countAt(orig, retryOrig.offsetTop, '.char-delete'), modChars: countAt(mod, retryMod.offsetTop, '.char-insert'), emptyMarkers: document.querySelectorAll('.diff-range-empty').length };
+    })()`)
+    assert.deepEqual(intralineAll, { origChars: 1, modChars: 1, emptyMarkers: 0 }, 'IGNORE_ALL isolates leading tab and highlights only the changed digit')
     await caption('Ignore All: only the new loop, closing brace, and retryLimit edit stay highlighted. The indented body has no highlight.')
     await delay(video ? 4000 : 100)
     fs.writeFileSync(path.join(output, 'loop-indent-' + theme + '.png'), (await win.webContents.capturePage()).toPNG())
@@ -99,14 +118,42 @@ app.whenReady().then(async () => {
       recorder.stdin.write('q'); await stopped; recorder = null
     }
     await run(`document.getElementById('capture-caption').remove()`)
+    // Verify in-place whitespace failure surfaces a visible alert with Retry without unmounting the open editor.
+    await run('api.fixtureDiffUnavailable(true)')
     await choose(2)
-    assert.deepEqual(await highlights(), after, 'Leading and trailing also ignores tab indentation')
+    await until(`Boolean(document.querySelector('.review-flag-error[role="alert"]')) && Boolean(document.querySelector('.review-editor'))`)
+    await run('api.fixtureDiffUnavailable(false)')
+    await click(query('.review-flag-error button'))
+    await until(`!document.querySelector('.review-flag-error') && document.querySelectorAll('.original-in-monaco-diff-editor .line-delete').length === 1 && document.querySelectorAll('.modified-in-monaco-diff-editor .line-insert').length === 3`)
+    assert.deepEqual(await highlights(), after, 'Leading and trailing recovers via Retry and ignores tab indentation')
     await choose(1)
+    await until(`document.querySelectorAll('.original-in-monaco-diff-editor .line-delete').length === 5 && document.querySelectorAll('.modified-in-monaco-diff-editor .line-insert').length === 7`)
     assert.deepEqual(await highlights(), before, 'Trailing mode retains leading tab changes')
     await choose(0)
+    await until(`document.querySelectorAll('.original-in-monaco-diff-editor .line-delete').length === 5 && document.querySelectorAll('.modified-in-monaco-diff-editor .line-insert').length === 7`)
     assert.deepEqual(await highlights(), before, 'None restores all changes')
-    assert.equal((await run('api.fixtureStats()')).requests, 1, 'preference changes reuse source content')
-    report[theme] = { before, after, modes: 'all four passed', sourceRequests: 1 }
+    // Each of the 4 whitespace modes succeeded once (plus 1 failed attempt before retry); revisiting cached modes makes 0 requests.
+    const stats = await run('api.fixtureStats()')
+    assert.equal(stats.requests, 5, 'four distinct whitespace modes plus one simulated failure before retry')
+    assert.deepEqual(stats.comparisons.map(c => c.whitespace), ['IGNORE_NONE', 'IGNORE_ALL', 'IGNORE_LEADING_AND_TRAILING', 'IGNORE_TRAILING'])
+    // Verify revisiting IGNORE_ALL reuses the cached Gerrit diff with zero extra requests.
+    await choose(3)
+    await until(`document.querySelectorAll('.original-in-monaco-diff-editor .line-delete').length === 1 && document.querySelectorAll('.modified-in-monaco-diff-editor .line-insert').length === 3`)
+    assert.equal((await run('api.fixtureStats()')).requests, 5, 'revisiting cached whitespace mode makes no extra request')
+    // Verify switching back to a previously cached file whose new whitespace diff fails shows an error + Retry instead of getting stuck loading.
+    await click(query('[data-review-path="src/telemetry/types.ts"]'))
+    await until(`document.querySelector('.review-side-head')?.textContent.includes('types.ts')`)
+    await click(query('[data-review-path="src/telemetry/batch-scheduler.ts"]'))
+    await until(`document.querySelector('.review-side-head')?.textContent.includes('batch-scheduler.ts')`)
+    await choose(0)
+    await until(`document.querySelectorAll('.original-in-monaco-diff-editor .line-delete').length === 5`)
+    await run('api.fixtureDiffUnavailable(true)')
+    await click(query('[data-review-path="src/telemetry/types.ts"]'))
+    await until(`Boolean(document.querySelector('.review-message[role="alert"] button')) && !document.querySelector('.review-editor')`)
+    await run('api.fixtureDiffUnavailable(false)')
+    await click(query('.review-message[role="alert"] button'))
+    await until(`document.querySelector('.review-side-head')?.textContent.includes('types.ts') && Boolean(document.querySelector('.review-editor'))`)
+    report[theme] = { before, after, intralineNone, intralineAll, modes: 'all four passed', errorRecovery: 'passed', diffRequests: 5, cachedRevisitRequests: 0 }
     console.log(theme, JSON.stringify(report[theme]))
   }
   assert.deepEqual(errors, [])

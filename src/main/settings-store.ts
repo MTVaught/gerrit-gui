@@ -1,4 +1,4 @@
-import type { BadgeStyle, DiffThemePreference, MergerRule, SettingsInput, SettingsStatus, SlackWorkspace, Team, ThemePreference, TrayClickAction, UiState } from '../shared/types.ts'
+import type { ActionCategory, BadgeStyle, DiffThemePreference, MergerRule, SettingsInput, SettingsStatus, SlackWorkspace, Team, ThemePreference, TrayClickAction, UiState } from '../shared/types.ts'
 import { parseReviewPreferences, patchReviewPreferences, type ReviewPreferences } from '../shared/review-preferences.ts'
 import { readSettingsFile, writeSettingsFile } from './settings-file.ts'
 import { requireReplacementPassword, sameCredentialIdentity } from '../shared/credentials.ts'
@@ -6,7 +6,7 @@ import { allowLocalTestHttp } from './transport-policy.ts'
 import { SecretStorage, type CredentialIdentity, type SecretBackend } from './secret-storage.ts'
 import { normalizeDiffTheme, normalizeTheme } from '../shared/theme.ts'
 import { normalizeServerUrl } from '../shared/url.ts'
-import { normalizeMergers, normalizePrimaryTeam, normalizeSlackWorkspaces, normalizeTeams, storedTeams } from '../shared/model.ts'
+import { normalizeMergers, normalizePrimaryTeam, normalizeSlackWorkspaces, normalizeTeams, normalizeTrayCategories, storedTeams } from '../shared/model.ts'
 
 export interface StoredSettings {
   diffTheme?: DiffThemePreference
@@ -21,6 +21,7 @@ export interface StoredSettings {
   mergers?: MergerRule[]
   badgeStyle?: BadgeStyle
   showZeroCounts?: boolean
+  trayCategories?: ActionCategory[]
   compactOnTop?: boolean
   slackWorkspaces?: SlackWorkspace[]
   showAppBadge?: boolean
@@ -88,6 +89,7 @@ export function settingsStore(file: string, backend?: SecretBackend, env: NodeJS
       mergers: s.mergers ?? [],
       badgeStyle: s.badgeStyle === 'glyph' ? 'glyph' : 'color',
       showZeroCounts: s.showZeroCounts === true,
+      trayCategories: normalizeTrayCategories(s.trayCategories),
       compactOnTop: s.compactOnTop !== false,
       slackWorkspaces: s.slackWorkspaces ?? [],
       showAppBadge: s.showAppBadge !== false,
@@ -137,6 +139,7 @@ export function settingsStore(file: string, backend?: SecretBackend, env: NodeJS
       mergers: normalizeMergers(input.mergers ?? []),
       badgeStyle: input.badgeStyle === 'glyph' ? 'glyph' : 'color',
       showZeroCounts: input.showZeroCounts === true,
+      trayCategories: normalizeTrayCategories(input.trayCategories),
       compactOnTop: input.compactOnTop !== false,
       slackWorkspaces: normalizeSlackWorkspaces(input.slackWorkspaces ?? []),
       showAppBadge: input.showAppBadge !== false,

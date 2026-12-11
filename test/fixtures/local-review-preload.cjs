@@ -195,43 +195,59 @@ contextBridge.exposeInMainWorld('api', {
     'src/telemetry/transport.ts': { lines_inserted: 12, lines_deleted: 4 },
     'src/telemetry/types.ts': { status: 'R', old_path: 'src/telemetry/interfaces.ts', lines_inserted: 2, lines_deleted: 2 },
   } : { 'src/telemetry/batch-scheduler.ts': { lines_inserted: 8, lines_deleted: 4 }, 'src/telemetry/types.ts': { lines_inserted: 2 } },
-  reviewDiff: async (_link, path) => {
+  reviewDiff: async (_link, path, whitespace = 'IGNORE_NONE') => {
     requests++
     if (diffUnavailable) throw new Error('Fixture: diff is unavailable')
-    comparisons.push({ link: _link, path })
+    comparisons.push({ link: _link, path, whitespace })
     await new Promise((r) => setTimeout(r, 35))
-    if (process.env.REVIEW_WHITESPACE_FIXTURE) return { meta_a: { name: path }, meta_b: { name: path }, content: [
-      { ab: ['// Add a loop. Its body only gains one tab of indentation.', 'function deliver(events: Event[]) {'] },
-      { a: ['  const payload = prepare(event);', '  send(payload);', '  recordDelivery(payload);', '  flush();'] },
-      { b: ['  for (const event of events) {', '\t  const payload = prepare(event);', '\t  send(payload);', '\t  recordDelivery(payload);', '\t  flush();', '  }'] },
-      { ab: ['}', ''] },
-      { ab: ['', '// A real code edit must stay highlighted.', ''] },
-      { a: ['const retryLimit = 2;'], b: ['\tconst retryLimit = 3;'] },
-      { ab: ['', '// End of whitespace fixture.'] },
-    ] }
-    if (process.env.REVIEW_REBASE_FIXTURE) return { meta_a: { name: path }, meta_b: { name: path }, content: [
-      { ab: ['// Mixed patch-set comparison', ''] },
-      { a: ['const feature = false;'], b: ['const feature = true;'] },
-      { ab: ['', '// Rebased upstream configuration'] },
-      { a: ['const upstream = "old";'], b: ['const upstream = "new";'], due_to_rebase: true },
-      { a: ['const local = 0;'], b: ['const local = 1;'] },
-      { ab: ['', '// Whitespace-only upstream edit'] },
-      { a: ['const spacing = 1;   '], b: ['const spacing = 1;'], due_to_rebase: true },
-      { ab: ['', 'function existing() {'] },
-      { a: ['  return false;'], b: ['  return true;'] },
-      { ab: ['}', ''] },
-      { b: ['function rebasedFunction() {', '  return false;', '}', ''], due_to_rebase: true },
-      { ab: ['', '// End of comparison'] },
-    ] }
-    return { meta_a: { name: path, lines: 100000 }, meta_b: { name: path, lines: 100003 }, content: [
+    if (process.env.REVIEW_WHITESPACE_FIXTURE) {
+      const ignoreLeading = whitespace === 'IGNORE_ALL' || whitespace === 'IGNORE_LEADING_AND_TRAILING'
+      const body = ['  const payload = prepare(event);', '  send(payload);', '  recordDelivery(payload);', '  flush();']
+      const indented = body.map(line => '\t' + line)
+      return {
+        meta_a: { name: path }, meta_b: { name: path }, intraline_status: 'OK',
+        content: [
+          { ab: ['// Add a loop. Its body only gains one tab of indentation.', 'function deliver(events: Event[]) {'] },
+          ...(ignoreLeading
+            ? [{ b: ['  for (const event of events) {'] }, { a: body, b: indented, common: true }, { b: ['  }'] }]
+            : [{ a: body }, { b: ['  for (const event of events) {', ...indented, '  }'] }]),
+          { ab: ['}', ''] },
+          { ab: ['', '// A real code edit must stay highlighted.', ''] },
+          { a: ['const retryLimit = 2;'], b: ['\tconst retryLimit = 3;'], edit_a: [[19, 1]], edit_b: ignoreLeading ? [[20, 1]] : [[0, 1], [19, 1]] },
+          { ab: ['', '// End of whitespace fixture.'] },
+        ],
+      }
+    }
+    if (process.env.REVIEW_REBASE_FIXTURE) {
+      const ignoreTrailing = whitespace !== 'IGNORE_NONE'
+      return {
+        meta_a: { name: path }, meta_b: { name: path }, intraline_status: 'OK',
+        content: [
+          { ab: ['// Mixed patch-set comparison', ''] },
+          { a: ['const feature = false;'], b: ['const feature = true;'], edit_a: [[16, 5]], edit_b: [[16, 4]] },
+          { ab: ['', '// Rebased upstream configuration'] },
+          { a: ['const upstream = "old";'], b: ['const upstream = "new";'], edit_a: [[18, 3]], edit_b: [[18, 3]], due_to_rebase: true },
+          { a: ['const local = 0;'], b: ['const local = 1;'], edit_a: [[14, 1]], edit_b: [[14, 1]] },
+          { ab: ['', '// Whitespace-only upstream edit'] },
+          { a: ['const spacing = 1;   '], b: ['const spacing = 1;'], ...(ignoreTrailing ? { common: true } : { edit_a: [[18, 3]] }), due_to_rebase: true },
+          { ab: ['', 'function existing() {'] },
+          { a: ['  return false;'], b: ['  return true;'], edit_a: [[9, 5]], edit_b: [[9, 4]] },
+          { ab: ['}', ''] },
+          { b: ['function rebasedFunction() {', '  return false;', '}', ''], due_to_rebase: true },
+          { ab: ['', '// End of comparison'] },
+        ],
+      }
+    }
+    const ignoreTrailing = whitespace !== 'IGNORE_NONE'
+    return { meta_a: { name: path, lines: 100000 }, meta_b: { name: path, lines: 100003 }, intraline_status: 'OK', content: [
       { ab: [`// Comparing ${_link.basePatchSet ?? 'base'} to patch set ${_link.patchSet}`, '	// Tab marker and trailing whitespace   '] },
-      { a: ['const whitespaceOnly = 1;   '], b: ['const whitespaceOnly = 1;'] },
+      { a: ['const whitespaceOnly = 1;   '], b: ['const whitespaceOnly = 1;'], ...(ignoreTrailing ? { common: true } : { edit_a: [[25, 3]] }) },
       { ab: top },
-      { a: ['    if (this.pending.length > this.options.maxBatchSize) {', '      void this.flush();'], b: ['    if (this.pending.length >= this.options.maxBatchSize) {', '      void this.flush();', '      return;'] },
+      { a: ['    if (this.pending.length > this.options.maxBatchSize) {', '      void this.flush();'], b: ['    if (this.pending.length >= this.options.maxBatchSize) {', '      void this.flush();', '      return;'], edit_b: [[29, 1], [54, 14]] },
       { ab: ['    }', ...middle] },
-      { a: ['    const batch = this.pending;', '    this.pending = [];'], b: ['    const batch = this.pending.splice(0, this.options.maxBatchSize);', '    if (batch.length === 0) return;'] },
+      { a: ['    const batch = this.pending;', '    this.pending = [];'], b: ['    const batch = this.pending.splice(0, this.options.maxBatchSize);', '    if (batch.length === 0) return;'], edit_a: [[31, 22]], edit_b: [[30, 37], [1, 35]] },
       { ab: [...tail, ...unchanged] },
-      { a: ['export const flushAfterTimeout = false;'], b: ['export const flushAfterTimeout = true;'] },
+      { a: ['export const flushAfterTimeout = false;'], b: ['export const flushAfterTimeout = true;'], edit_a: [[33, 5]], edit_b: [[33, 4]] },
       { ab: ['', '// End of delivery fixtures.'] },
     ] }
   },
