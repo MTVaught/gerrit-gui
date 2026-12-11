@@ -1,4 +1,4 @@
-import type { ReviewBlame, FixSuggestion, AccountInfo, ChangeInfo, ChangeLink, ReviewDiff, FileInfo, SuggestedReviewerInfo, ReviewComment, DraftCommentInput, SubmitReviewInput } from '../shared/types.ts'
+import type { ReviewBlame, FixSuggestion, AccountInfo, ChangeInfo, ChangeLink, ReviewDiff, ReviewDiffChunk, FileInfo, SuggestedReviewerInfo, ReviewComment, DraftCommentInput, SubmitReviewInput } from '../shared/types.ts'
 import { whitespaceOptions, type ReviewWhitespace } from '../shared/review-preferences.ts'
 import { changePath, validateServerUrl } from '../shared/url.ts'
 import { allowLocalTestHttp } from './transport-policy.ts'
@@ -73,6 +73,94 @@ function encodePathSegment(value: string, label: string): string {
     throw new Error(`Invalid ${label}`)
   }
   return encodeURIComponent(value)
+}
+
+function isWholeFileSkip(content: ReviewDiffChunk[]): boolean {
+  return content.length > 0 && content.every((c) => typeof c.skip === 'number' && c.skip > 0 && !c.ab && !c.a && !c.b)
+}
+
+function normalizeWhitespace(line: string, whitespace: Exclude<ReviewWhitespace, 'IGNORE_NONE'>): string {
+  switch (whitespace) {
+    case 'IGNORE_TRAILING':
+      return line.replace(/[ \t\r]+$/, '')
+    case 'IGNORE_LEADING_AND_TRAILING':
+      return line.replace(/^[ \t\r]+|[ \t\r]+$/g, '').replace(/[ \t\r]+/g, ' ')
+    case 'IGNORE_ALL':
+      return line.replace(/[ \t\r]+/g, '')
+  }
+}
+
+function linesEqualForWhitespace(a: string[], b: string[], whitespace: Exclude<ReviewWhitespace, 'IGNORE_NONE'>): boolean {
+  return a.length === b.length && a.every((line, index) => normalizeWhitespace(line, whitespace) === normalizeWhitespace(b[index]!, whitespace))
+}
+
+function toCommonChunks(orig: string[], mod: string[]): ReviewDiffChunk[] {
+  const chunks: ReviewDiffChunk[] = []
+  for (let i = 0; i < orig.length; i++) {
+    const aLine = orig[i]!
+    const bLine = mod[i]!
+    const last = chunks.at(-1)
+    if (aLine === bLine) {
+      if (last?.ab) last.ab.push(aLine)
+      else chunks.push({ ab: [aLine] })
+    } else if (last?.common && last.a && last.b) {
+      last.a.push(aLine)
+      last.b.push(bLine)
+    } else {
+      chunks.push({ common: true, a: [aLine], b: [bLine] })
+    }
+  }
+  return chunks
+}
+
+/**
+ * Gerrit's DiffContentCalculator omits all lines (`content: [{ skip: N }]`) whenever
+ * edits are empty and the two sides are distinct Text objects (e.g. whitespace-only
+ * changes under a whitespace-ignore policy, or rebased files whose only non-rebase
+ * changes disappear under that policy). Recover full file text from IGNORE_NONE and
+ * mark whitespace-equivalent spans as common chunks without altering line alignment.
+ */
+function applyWhitespaceToExactDiff(exact: ReviewDiff, whitespace: Exclude<ReviewWhitespace, 'IGNORE_NONE'>): ReviewDiff {
+  const result: ReviewDiffChunk[] = []
+  let span: ReviewDiffChunk[] = []
+
+  const flushSpan = () => {
+    if (!span.length) return
+    const orig: string[] = []
+    const mod: string[] = []
+    for (const chunk of span) {
+      for (const line of chunk.ab ?? chunk.a ?? []) orig.push(line)
+      for (const line of chunk.ab ?? chunk.b ?? []) mod.push(line)
+    }
+    if (linesEqualForWhitespace(orig, mod, whitespace)) {
+      for (const item of toCommonChunks(orig, mod)) result.push(item)
+    } else {
+      for (const chunk of span) {
+        if (!chunk.ab && chunk.a && chunk.b && linesEqualForWhitespace(chunk.a, chunk.b, whitespace)) {
+          for (const item of toCommonChunks(chunk.a, chunk.b)) result.push(item)
+        } else {
+          result.push(chunk)
+        }
+      }
+    }
+    span = []
+  }
+
+  for (const chunk of exact.content) {
+    const rebaseBoundary = Boolean(
+      chunk.due_to_rebase
+      && !chunk.ab
+      && !(chunk.a && chunk.b && linesEqualForWhitespace(chunk.a, chunk.b, whitespace)),
+    )
+    if (rebaseBoundary) {
+      flushSpan()
+      result.push(chunk)
+    } else {
+      span.push(chunk)
+    }
+  }
+  flushSpan()
+  return { ...exact, content: result }
 }
 
 export class GerritError extends Error {
@@ -218,16 +306,81 @@ export class GerritClient {
     return this.req('GET', `/changes/${requireChangeId(id)}/revisions/${requirePositiveInt(patchSet, 'patch set')}/files`, undefined, new URLSearchParams(params))
   }
 
+  private async fetchRawDiff(id: number, patchSet: number, basePatchSet: number | undefined, path: string, whitespace: ReviewWhitespace): Promise<ReviewDiff> {
+    const query = new URLSearchParams({ context: 'ALL', intraline: 'true', whitespace })
+    if (basePatchSet !== undefined) query.set('base', String(basePatchSet))
+    return this.req<ReviewDiff>('GET', `/changes/${id}/revisions/${patchSet}/files/${encodePathSegment(path, 'file path')}/diff`, undefined, query)
+  }
+
+  private async fetchFileContent(id: number, patchSet: number, path: string): Promise<Buffer | null> {
+    let encoded: string
+    try {
+      encoded = encodePathSegment(path, 'file path')
+    } catch {
+      return null
+    }
+    const url = `${this.base}/a/changes/${id}/revisions/${patchSet}/files/${encoded}/content`
+    try {
+      const res = await this.fetchImpl(url, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { Authorization: this.auth },
+      })
+      if (!res.ok) return null
+      const text = await readBoundedText(res, MAX_RESPONSE_BYTES)
+      const cleaned = text.replace(/\s+/g, '')
+      if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) return null
+      return Buffer.from(cleaned, 'base64')
+    } catch {
+      return null
+    }
+  }
+
+  private async tryIdenticalRevisionContent(id: number, basePatchSet: number, patchSet: number, path: string, diff: ReviewDiff): Promise<ReviewDiff | null> {
+    if (path.startsWith('/')) return null
+    const expectedLines = diff.meta_a?.lines
+    if (typeof expectedLines !== 'number' || expectedLines !== diff.meta_b?.lines) return null
+    const skippedLines = diff.content.reduce((sum, chunk) => sum + (chunk.skip ?? 0), 0)
+    if (skippedLines !== expectedLines) return null
+    const [bufA, bufB] = await Promise.all([
+      this.fetchFileContent(id, basePatchSet, diff.meta_a?.name || path),
+      this.fetchFileContent(id, patchSet, diff.meta_b?.name || path),
+    ])
+    if (!bufA || !bufB || !bufA.equals(bufB) || bufA.includes(0)) return null
+    const text = bufA.toString('utf8')
+    const lines = text.length === 0 ? [] : text.split('\n')
+    if (lines.length !== expectedLines) return null
+    return { ...diff, content: lines.length ? [{ ab: lines }] : [] }
+  }
+
   /** Full context means both sides are complete, including every unchanged line. */
   async diff(link: ChangeLink, path: string, whitespace: ReviewWhitespace = 'IGNORE_NONE'): Promise<ReviewDiff> {
     const id = requireChangeId(link.id)
     if (!Number.isInteger(link.patchSet) || link.patchSet! < 1) throw new Error('A patch set is required for local review')
     if (!VALID_WHITESPACE.has(whitespace)) throw new Error(`Invalid whitespace policy: ${String(whitespace)}`)
-    const query = new URLSearchParams({ context: 'ALL', intraline: 'true', whitespace })
-    if (link.basePatchSet !== undefined) query.set('base', String(requirePositiveInt(link.basePatchSet, 'base patch set')))
-    const diff = await this.req<ReviewDiff>('GET', `/changes/${id}/revisions/${link.patchSet}/files/${encodePathSegment(path, 'file path')}/diff`, undefined, query)
+    const basePatchSet = link.basePatchSet !== undefined ? requirePositiveInt(link.basePatchSet, 'base patch set') : undefined
+    let diff = await this.fetchRawDiff(id, link.patchSet!, basePatchSet, path, whitespace)
     if (diff.binary) throw new Error('Binary files cannot be displayed in local review. Open this change in Gerrit.')
-    if (!Array.isArray(diff.content) || diff.content.some((c) => c.skip)) throw new Error('Gerrit did not return the full file. Open this change in Gerrit.')
+    if (!Array.isArray(diff.content)) throw new Error('Gerrit did not return the full file. Open this change in Gerrit.')
+    if (diff.content.some((c) => c.skip)) {
+      if (isWholeFileSkip(diff.content)) {
+        if (whitespace !== 'IGNORE_NONE') {
+          const exact = await this.fetchRawDiff(id, link.patchSet!, basePatchSet, path, 'IGNORE_NONE')
+          if (exact.binary) throw new Error('Binary files cannot be displayed in local review. Open this change in Gerrit.')
+          if (Array.isArray(exact.content) && !exact.content.some((c) => c.skip)) {
+            return applyWhitespaceToExactDiff(exact, whitespace)
+          }
+          if (Array.isArray(exact.content) && isWholeFileSkip(exact.content)) diff = exact
+          else throw new Error('Gerrit did not return the full file. Open this change in Gerrit.')
+        }
+        if (basePatchSet !== undefined) {
+          const identical = await this.tryIdenticalRevisionContent(id, basePatchSet, link.patchSet!, path, diff)
+          if (identical) return identical
+        }
+      }
+      throw new Error('Gerrit did not return the full file. Open this change in Gerrit.')
+    }
     return diff
   }
 
