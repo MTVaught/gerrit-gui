@@ -31,7 +31,8 @@ import type {
 
 export interface Api {
   getWindowContext?(): Promise<AppWindowContext>
-  openReviewWindow?(link: ChangeLink, subject: string): Promise<boolean>
+  openReviewWindow?(link: ChangeLink, subject: string, connection?: number): Promise<boolean>
+  setEmbeddedReview?(link: ChangeLink | null, connection?: number): void
   closeReviewWindow?(): Promise<void>
   onReviewCloseRequested?(cb: (token: number) => void): () => void
   replyReviewClose?(token: number, allowed: boolean): void
@@ -61,7 +62,7 @@ export interface Api {
   deleteReviewComment(id: number, patchSet: number, commentId: string, reason: string): Promise<ReviewComment>
   applyReviewFix(id: number, patchSet: number, fixId: string): Promise<void>
   submitReview(link: ChangeLink, input: SubmitReviewInput): Promise<void>
-  act(action: ChangeAction): Promise<void>
+  act(action: ChangeAction, connection?: number): Promise<void>
   suggestReviewers(id: number, q: string): Promise<SuggestedReviewerInfo[]>
   /** Gerrit accounts matching a name, username or email, for the team list in Settings. */
   suggestAccounts(q: string): Promise<AccountInfo[]>

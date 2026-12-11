@@ -82,6 +82,12 @@ export async function attachMergeability(g: GerritClient, changes: ChangeInfo[])
 const deltaCache = new Map<string, ReviewDelta>()
 const DELTA_CACHE_MAX = 2000
 const DELTA_CONCURRENCY = 6
+let deltaGeneration = 0
+
+export function clearDeltaCache(): void {
+  deltaGeneration++
+  deltaCache.clear()
+}
 
 /**
  * For every change the user reviews and has more to look at, fetch the
@@ -90,6 +96,7 @@ const DELTA_CONCURRENCY = 6
  * still shows the whole change's counts.
  */
 export async function attachReviewDeltas(g: GerritClient, changes: ChangeInfo[], selfId: number, keys: string[]): Promise<void> {
+  const gen = deltaGeneration
   const todo = changes.filter((c) => {
     if (c.owner._account_id === selfId || !(isReviewer(c, selfId) || isTaggedReviewer(c, keys))) return false
     const last = lastReviewedPatchSet(c, selfId)
@@ -101,7 +108,7 @@ export async function attachReviewDeltas(g: GerritClient, changes: ChangeInfo[],
       const c = todo[i++]!
       const ps = currentPatchSet(c)
       const base = lastReviewedPatchSet(c, selfId)!
-      const key = `${c._number}/${base}..${ps}`
+      const key = `${g.serverKey}/${selfId}/${c._number}/${base}..${ps}`
       let d = deltaCache.get(key)
       if (!d) {
         try {
@@ -109,8 +116,10 @@ export async function attachReviewDeltas(g: GerritClient, changes: ChangeInfo[],
         } catch {
           continue
         }
-        if (deltaCache.size >= DELTA_CACHE_MAX) deltaCache.clear()
-        deltaCache.set(key, d)
+        if (gen === deltaGeneration) {
+          if (deltaCache.size >= DELTA_CACHE_MAX) deltaCache.clear()
+          deltaCache.set(key, d)
+        }
       }
       c.review_delta = d
     }

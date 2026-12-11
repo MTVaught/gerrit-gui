@@ -38,6 +38,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
   const [patchSets, setPatchSets] = useState<number[] | null>(null)
   const [updateNotice, setUpdateNotice] = useState('')
   useEffect(() => {
+    if (blocked) return
     let active = true
     const poll = async () => {
       if (document.hidden) return
@@ -45,7 +46,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
     }
     const timer = setInterval(() => void poll(), 30000)
     return () => { active = false; clearInterval(timer) }
-  }, [initialLink.id])
+  }, [initialLink.id, blocked])
   const [patchSetError, setPatchSetError] = useState('')
   const [preferences, setPreferences] = useState(loadReviewPreferences)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
@@ -123,6 +124,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
   }, [initialLink.id, blocked])
   const positions = mapped?.comparison === comparison ? mapped.positions : []
   useEffect(() => {
+    if (blocked) return
     let active = true
     setMapped(current => current?.comparison === comparison ? current : null); setMappingError('')
     const cached = positionCache.current.get(comparison)
@@ -131,7 +133,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
       positionCache.current.set(comparison, positions); setMapped({ comparison, positions })
     }).catch((error: Error) => { if (active) setMappingError(error.message) })
     return () => { active = false }
-  }, [link.id, comparison, mappingRetry])
+  }, [link.id, comparison, mappingRetry, blocked])
   const fileLists = useRef(new Map<string, Record<string, FileInfo>>())
   const dialog = useRef<HTMLDialogElement>(null)
   const editor = useRef<ReviewEditorHandle>(null)
@@ -165,17 +167,20 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
     return () => { document.removeEventListener('pointerdown', closeMenus); elements.forEach((el, index) => { el.style.overflow = overflow[index]! }) }
   }, [])
   useEffect(() => {
+    if (blocked) return
     let active = true
     void api.reviewPatchSets(link.id).then((sets) => { if (active) setPatchSets(sets) })
       .catch((e: Error) => { if (active) setPatchSetError(e.message) })
     return () => { active = false }
-  }, [link.id])
+  }, [link.id, blocked])
   useEffect(() => {
+    if (blocked) return
     let active = true
     void reviewedState.refresh(() => api.reviewReviewedFiles(link), () => { if (active) flagsChanged() })
     return () => { active = false }
-  }, [reviewedState, reviewedRetry, flagsChanged])
+  }, [reviewedState, reviewedRetry, flagsChanged, blocked])
   useEffect(() => {
+    if (blocked) return
     let active = true
     setFiles(null)
     setLoaded(null)
@@ -189,8 +194,9 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
       setPath((previous) => previous in result ? previous : Object.keys(result).sort()[0] ?? '')
     }).catch((e: Error) => { if (active) setError(e.message) })
     return () => { active = false }
-  }, [link, retry])
+  }, [link, retry, blocked])
   useEffect(() => {
+    if (blocked) return
     let active = true
     setLoaded(null)
     if (!path || !files || filesComparison !== comparison) return
@@ -210,7 +216,7 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
       setLoaded(file)
     }).catch((e: Error) => { if (active) setError(e.message) })
     return () => { active = false }
-  }, [link, path, files, filesComparison, retry])
+  }, [link, path, files, filesComparison, retry, blocked])
   const discussionComments = [...(discussion?.comments ?? []), ...(discussion?.drafts ?? [])]
   const markers = discussionComments.flatMap(comment => {
     if (!comment.line && !comment.range) return []
@@ -351,31 +357,31 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
             <button className="btn" onClick={() => editor.current?.navigate('previousChunk')}>Previous change</button>
             <button className="btn" onClick={() => editor.current?.navigate('nextChunk')}>Next change</button>
             <button className="btn" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)">Shortcuts</button>
-            <button className="btn" onClick={() => void api.openChange(link)}>Open in Gerrit</button>
+            <button className="btn" disabled={blocked} onClick={() => { if (!blocked) void api.openChange(link) }}>Open in Gerrit</button>
           </div>
         </details>
         <button className="btn" onClick={closeReview}>Close review</button>
       </header>
       <div className="review-comparison" aria-label="Patch set comparison">
-        <label>Base<select aria-label="Base patch set" disabled={!patchSets || resetting} value={link.basePatchSet ?? 'base'} onChange={(e) => { if (!reviewedState.resetting) setLink({ ...link, basePatchSet: e.target.value === 'base' ? undefined : Number(e.target.value) }) }}>
+        <label>Base<select aria-label="Base patch set" disabled={blocked || !patchSets || resetting} value={link.basePatchSet ?? 'base'} onChange={(e) => { if (!blocked && !reviewedState.resetting) setLink({ ...link, basePatchSet: e.target.value === 'base' ? undefined : Number(e.target.value) }) }}>
           <option value="base">Base</option>{(patchSets ?? [link.basePatchSet].filter((n): n is number => n !== undefined)).filter((n) => n !== link.patchSet).map((n) => <option key={n} value={n}>Patch set {n}</option>)}
         </select></label>
         <span aria-hidden="true">→</span>
-        <label>Patch set<select aria-label="Compared patch set" disabled={!patchSets || resetting} value={link.patchSet} onChange={(e) => {
-          if (reviewedState.resetting) return
+        <label>Patch set<select aria-label="Compared patch set" disabled={blocked || !patchSets || resetting} value={link.patchSet} onChange={(e) => {
+          if (blocked || reviewedState.resetting) return
           const patchSet = Number(e.target.value)
           setLink({ ...link, patchSet, basePatchSet: link.basePatchSet === patchSet ? undefined : link.basePatchSet })
         }}>{(patchSets ?? [link.patchSet!]).map((n) => <option key={n} value={n}>Patch set {n}</option>)}</select></label>
         {patchSetError && <span role="alert" className="error">Could not load patch sets: {patchSetError}</span>}
         {loaded?.comparison === comparison && loaded.path === path && <label className="reviewed-file"><input type="checkbox" aria-label="File reviewed" checked={isReviewed} disabled={blocked || resetting || !reviewed || reviewedState.pending.has(path)} aria-busy={resetting || reviewedState.pending.has(path)} onChange={(e) => void markReviewed(e.target.checked)} />Reviewed</label>}
       </div>
-      {reviewedError && <div className="review-flag-error" role="alert">Reviewed flag: {reviewedError} <button className="btn" disabled={resetting} onClick={() => { reviewedState.clearWriteErrors(); if (resetVisit.current !== fileKey) autoMarkedVisit.current = ''; setReviewedRetry((n) => n + 1) }}>Retry</button></div>}
-      {mappingError && <div className="review-flag-error" role="alert">Could not place older comments: {mappingError} <button className="btn" onClick={() => { positionCache.current.delete(comparison); setMappingRetry(value => value + 1) }}>Retry</button></div>}
-      {updateNotice && <div className="review-comment-notice" role="status">{updateNotice} <button className="btn" disabled={resetting} onClick={() => { if (reviewedState.resetting) return; setLink(current => ({ ...current, patchSet: Math.max(...(patchSets ?? [current.patchSet!])), basePatchSet: undefined })); setUpdateNotice('') }}>Open latest patch set</button><button className="btn" onClick={() => setUpdateNotice('')}>Dismiss</button></div>}
+      {reviewedError && <div className="review-flag-error" role="alert">Reviewed flag: {reviewedError} <button className="btn" disabled={blocked || resetting} onClick={() => { reviewedState.clearWriteErrors(); if (resetVisit.current !== fileKey) autoMarkedVisit.current = ''; setReviewedRetry((n) => n + 1) }}>Retry</button></div>}
+      {mappingError && <div className="review-flag-error" role="alert">Could not place older comments: {mappingError} <button className="btn" disabled={blocked} onClick={() => { positionCache.current.delete(comparison); setMappingRetry(value => value + 1) }}>Retry</button></div>}
+      {updateNotice && <div className="review-comment-notice" role="status">{updateNotice} <button className="btn" disabled={blocked || resetting} onClick={() => { if (blocked || reviewedState.resetting) return; setLink(current => ({ ...current, patchSet: Math.max(...(patchSets ?? [current.patchSet!])), basePatchSet: undefined })); setUpdateNotice('') }}>Open latest patch set</button><button className="btn" onClick={() => setUpdateNotice('')}>Dismiss</button></div>}
       <div className="local-review-body">
         <ReviewFileList positions={positions} files={files ?? {}} discussion={discussion} ref={fileList} paths={paths} selected={path} reviewed={reviewed} pending={reviewedState.pending} blocked={blocked} resetting={resetting} resetDisabled={!discussion || discussion.readOnly || !reviewedState.statusReady || pendingMarks.current.size > 0} onReset={() => void markAllUnreviewed()} onOpen={setPath} onReviewed={(file, done) => void markReviewed(done, file)} />
         <main className="review-file">
-        <ReviewComments blocked={blocked} ref={comments} positions={positions} controls={commentControls} createInlineHost={createInlineHost} hasEditor={Boolean(loaded && loaded.path === path && loaded.comparison === comparison)} onMutate={onMutate} onDiscussion={setDiscussion} onRefresh={() => { void api.reviewPatchSets(link.id).then(sets => { setPatchSets(sets); if (Math.max(...sets) > link.patchSet!) setUpdateNotice(`New patch set ${Math.max(...sets)} available.`) }).catch(e => setPatchSetError(e.message)); positionCache.current.clear(); setMappingRetry(value => value + 1) }} onHighlight={comment => { if (!comment) { editor.current?.highlightComment(null); return }; const mapped = displayCommentAnchor(link, path, loaded?.nameA ?? path, comment, positions, discussionComments); if (mapped) { const pane = commentPane(link, path, loaded?.nameA ?? path, { ...mapped, patch_set: mapped.patchSet, id: comment.id, updated: '' }); if (pane) editor.current?.highlightComment({ pane, line: mapped.line ?? mapped.range?.end_line ?? 1, range: mapped.range }) } }} link={link} path={path} originalPath={loaded?.nameA} visible={commentsOpen} onOpen={() => setCommentsOpen(true)} onHide={() => setCommentsOpen(false)} onReveal={(comment, original, preserveScroll) => {
+        <ReviewComments blocked={blocked} ref={comments} positions={positions} controls={commentControls} createInlineHost={createInlineHost} hasEditor={Boolean(loaded && loaded.path === path && loaded.comparison === comparison)} onMutate={onMutate} onDiscussion={setDiscussion} onRefresh={() => { if (blocked) return; void api.reviewPatchSets(link.id).then(sets => { setPatchSets(sets); if (Math.max(...sets) > link.patchSet!) setUpdateNotice(`New patch set ${Math.max(...sets)} available.`) }).catch(e => setPatchSetError(e.message)); positionCache.current.clear(); setMappingRetry(value => value + 1) }} onHighlight={comment => { if (!comment) { editor.current?.highlightComment(null); return }; const mapped = displayCommentAnchor(link, path, loaded?.nameA ?? path, comment, positions, discussionComments); if (mapped) { const pane = commentPane(link, path, loaded?.nameA ?? path, { ...mapped, patch_set: mapped.patchSet, id: comment.id, updated: '' }); if (pane) editor.current?.highlightComment({ pane, line: mapped.line ?? mapped.range?.end_line ?? 1, range: mapped.range }) } }} link={link} path={path} originalPath={loaded?.nameA} visible={commentsOpen} onOpen={() => setCommentsOpen(true)} onHide={() => setCommentsOpen(false)} onReveal={(comment, original, preserveScroll) => {
           if (reviewedState.resetting) return
           if (comment.path === '/PATCHSET_LEVEL') return
           const display = original ? null : displayCommentAnchor(link, path, loaded?.nameA ?? path, comment, positions, discussionComments)
@@ -390,8 +396,8 @@ export function LocalReview({ link: initialLink, subject, onClose, onMutate, ref
             } else { pendingComment.current = comment; setLink({ ...link, patchSet: comment.patch_set, basePatchSet: undefined }); setPath(comment.path) }
           }
         }} />
-          {error ? <div className="review-message" role="alert">{error}<p><button className="btn" onClick={() => { fileLists.current.delete(comparison); setRetry((v) => v + 1) }}>Retry</button></p></div>
-            : loaded && loaded.path === path && loaded.comparison === comparison ? <Suspense fallback={<p className="review-message" role="status">Opening review editor…</p>}><ReviewEditor theme={reviewTheme} ref={editor} session={editorSession.current} key={fileKey} file={loaded} link={link} preferences={preferences} commentsVisible={commentsOpen} markers={markers} onComment={position => { const anchor = commentAnchor(link, path, loaded.nameA, position.pane, position.line, position.range); if (position.existing) comments.current?.openAt(anchor); else comments.current?.compose(anchor) }} onReady={() => {
+          {error ? <div className="review-message" role="alert">{error}<p><button className="btn" disabled={blocked} onClick={() => { fileLists.current.delete(comparison); setRetry((v) => v + 1) }}>Retry</button></p></div>
+            : loaded && loaded.path === path && loaded.comparison === comparison ? <Suspense fallback={<p className="review-message" role="status">Opening review editor…</p>}><ReviewEditor blocked={blocked} theme={reviewTheme} ref={editor} session={editorSession.current} key={fileKey} file={loaded} link={link} preferences={preferences} commentsVisible={commentsOpen} markers={markers} onComment={position => { const anchor = commentAnchor(link, path, loaded.nameA, position.pane, position.line, position.range); if (position.existing) comments.current?.openAt(anchor); else comments.current?.compose(anchor) }} onReady={() => {
               setReadyFile(fileKey); setEditorGeneration(generation => generation + 1)
               const comment = pendingComment.current
               if (comment && comment.patch_set === link.patchSet && comment.path === path) { editor.current?.revealComment(comment.side === 'PARENT' ? 'original' : 'modified', comment.line ?? comment.range?.end_line ?? 1); pendingComment.current = null }

@@ -1,9 +1,9 @@
 import { TooltipButton } from './Tooltip.tsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AccountInfo, ChangeAction, ChangeView, SuggestedReviewerInfo } from '../../../shared/types.ts'
-import { accountKey, accountKeys, displayName, normalizeTeam, allMembers } from '../../../shared/model.ts'
+import { accountKey, accountKeys, displayName, normalizeTeam, allMembers, preferredKey, reviewerTag } from '../../../shared/model.ts'
 import { api } from '../api.ts'
-import { useNames } from '../names.ts'
+import { rememberAccounts, useNames } from '../names.ts'
 import { useSettings } from '../settings-context.ts'
 
 /** One line of the checklist: a team member, or a person or group picked from the search. */
@@ -43,7 +43,7 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [extra, setExtra] = useState<Pick[]>([])
   const [q, setQ] = useState('')
-  const [suggestions, setSuggestions] = useState<SuggestedReviewerInfo[]>([])
+  const [rawSuggestions, setRawSuggestions] = useState<SuggestedReviewerInfo[]>([])
   const wrap = useRef<HTMLSpanElement>(null)
   const panel = useRef<HTMLDivElement>(null)
 
@@ -66,7 +66,7 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
 
   useEffect(() => {
     if (!open || q.trim().length < 2) {
-      setSuggestions([])
+      setRawSuggestions([])
       return
     }
     let cancelled = false
@@ -74,17 +74,19 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
       api
         .suggestReviewers(id, q.trim())
         .then((s) => {
-          if (!cancelled) setSuggestions(primary ? s.filter((x) => x.account) : s)
+          if (!cancelled) setRawSuggestions(s)
         })
         .catch(() => {
-          if (!cancelled) setSuggestions([])
+          if (!cancelled) setRawSuggestions([])
         })
     }, 200)
     return () => {
       cancelled = true
       clearTimeout(t)
     }
-  }, [open, q, id, primary])
+  }, [open, q, id])
+
+  const suggestions = primary ? rawSuggestions.filter((x) => x.account) : rawSuggestions
 
   function toggle() {
     if (!open && wrap.current) {
@@ -96,7 +98,7 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
       setChecked(new Set())
       setExtra([])
       setQ('')
-      setSuggestions([])
+      setRawSuggestions([])
     }
     setOpen((o) => !o)
   }
@@ -140,6 +142,7 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
   }
 
   function pickSuggestion(s: SuggestedReviewerInfo) {
+    if (s.account) rememberAccounts([s.account])
     const pick: Pick = s.account
       ? {
           reviewer: String(s.account._account_id),
@@ -161,7 +164,7 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
 
   function addPick(pick: Pick, keys: string[]) {
     setQ('')
-    setSuggestions([])
+    setRawSuggestions([])
     if (blocked(keys)) return
     setExtra((xs) => (xs.some((x) => x.reviewer === pick.reviewer) ? xs : [...xs, pick]))
     setOn(pick.reviewer, true)
@@ -177,8 +180,36 @@ export function AddReviewer(props: { view: ChangeView; self: AccountInfo; allowO
   async function confirm() {
     if (n === 0) return
     setOpen(false)
-    for (const l of chosen) {
-      await props.onAct(primary ? { type: 'addPrimaryReviewer', id, reviewer: l.pick.reviewer } : { type: 'addReviewer', id, reviewer: l.pick.reviewer })
+    if (!primary) {
+      if (chosen.length === 1) {
+        await props.onAct({ type: 'addReviewer', id, reviewer: chosen[0]!.pick.reviewer })
+      } else {
+        await props.onAct({ type: 'addReviewers', id, reviewers: chosen.map((l) => l.pick.reviewer) })
+      }
+      return
+    }
+    const alreadyOnChange = chosen.filter((l) => isOther(l.keys))
+    if (alreadyOnChange.length === chosen.length) {
+      const tags: string[] = []
+      for (const l of chosen) {
+        const match = v.otherReviewers.find((r) => accountKeys(r.account).some((k) => l.keys.includes(k)))
+        const key = match ? preferredKey(match.account) : null
+        if (key && !tags.includes(reviewerTag(key))) tags.push(reviewerTag(key))
+      }
+      if (tags.length === chosen.length) {
+        await props.onAct({ type: 'hashtag', id, add: tags })
+        return
+      }
+    }
+    if (chosen.length === 1) {
+      await props.onAct({ type: 'addPrimaryReviewer', id, reviewer: chosen[0]!.pick.reviewer })
+    } else {
+      await props.onAct({
+        type: 'addPrimaryReviewers',
+        id,
+        reviewers: chosen.map((l) => l.pick.reviewer),
+        skipAdd: alreadyOnChange.length ? alreadyOnChange.map((l) => l.pick.reviewer) : undefined,
+      })
     }
   }
 

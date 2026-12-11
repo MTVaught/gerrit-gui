@@ -284,8 +284,8 @@ export type AppWindowContext = { kind: 'board' | 'connection' } | {
 export interface ReviewChangeEvent { id: number; connection: number; generation: number }
 
 export type NativeReviewRequest = { requestId: number } & (
-  | { link: ChangeLink; subject: string; error?: never }
-  | { error: string; link?: never; subject?: never }
+  | { link: ChangeLink; subject: string; connection?: number; error?: never }
+  | { error: string; link?: never; subject?: never; connection?: never }
 )
 
 /** How the macOS menu bar item shows the per-category action counts. */
@@ -461,6 +461,8 @@ export interface BadgePayload {
    * picks by the system theme, which it knows for certain.
    */
   strip: { light: TrayStrip; dark: TrayStrip } | null
+  /** Main-process connection generation that produced this badge; stale updates are ignored. */
+  connection?: number
 }
 
 export interface TrayStrip {
@@ -476,6 +478,8 @@ export interface DashboardData {
   fetchedAt: string
   /** Gerrit capped a result list; some changes may be missing. */
   truncated: boolean
+  /** Main-process connection generation that produced this snapshot. */
+  connection?: number
 }
 
 /** One change as the Debug page in Settings reads it: the signed-in account and the change with the board's fields. */
@@ -523,6 +527,8 @@ export type ChangeAction =
   | { type: 'setSequence'; id: number; add: number[]; remove: number[] }
   /** Add to the change in Gerrit only; the person is shown but not waited for. `reviewer` is an account, group or free text. */
   | { type: 'addReviewer'; id: number; reviewer: string }
+  /** Batched variant of `addReviewer` for multi-select picks in the reviewer popover. */
+  | { type: 'addReviewers'; id: number; reviewers: string[] }
   | { type: 'removeReviewer'; id: number; accountId: number }
   /**
    * Anyone's action: add the person as a reviewer in Gerrit when they are not
@@ -530,6 +536,12 @@ export type ChangeAction =
    * (id, username or email); a group is refused.
    */
   | { type: 'addPrimaryReviewer'; id: number; reviewer: string }
+  /**
+   * Batched variant of `addPrimaryReviewer` for multi-select picks: validates
+   * all accounts, adds those not in `skipAdd`, and writes all `reviewer:` tags
+   * in a single hashtag request.
+   */
+  | { type: 'addPrimaryReviewers'; id: number; reviewers: string[]; skipAdd?: string[] }
   /**
    * Anyone's action: drop the `reviewer:` tag, then try to take the person
    * off the change in Gerrit. The removal in Gerrit is best effort, because

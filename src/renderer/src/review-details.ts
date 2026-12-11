@@ -6,8 +6,16 @@ export function commentSuggestions(comment: ReviewComment): FixSuggestion[] {
   const sourceLine = comment.context_lines?.find(source => source.line_number === comment.line)?.context_line
   const range = comment.range ?? (comment.line && sourceLine !== undefined ? { start_line: comment.line, start_character: 0, end_line: comment.line, end_character: sourceLine.length } : undefined)
   if (!range || comment.side === 'PARENT') return suggestions
-  for (const match of (comment.message ?? '').matchAll(/^```suggestion[ \t]*\n([\s\S]*?)^```\s*$/gm)) {
-    suggestions.push({ description: 'Suggested change', replacements: [{ path: comment.path, range, replacement: match[1]!.replace(/\n$/, '') }] })
+  let body: string[] | null = null
+  for (const line of (comment.message ?? '').split('\n')) {
+    if (body === null) {
+      if (/^```suggestion[ \t]*$/.test(line)) body = []
+    } else if (/^```[ \t]*$/.test(line)) {
+      suggestions.push({ description: 'Suggested change', replacements: [{ path: comment.path, range, replacement: body.join('\n') }] })
+      body = null
+    } else {
+      body.push(line)
+    }
   }
   return suggestions
 }
@@ -21,6 +29,29 @@ export function relativeCommentDate(value: string, now = Date.now()): string {
   if (seconds < 86400) return formatter.format(-Math.floor(seconds / 3600), 'hour')
   return formatter.format(-Math.floor(seconds / 86400), 'day')
 }
+const OUTLINE_MAX_LINE = 512
+const DECLARATION_KEYWORD = /^\s*(?:(?:export|public|private|protected|static|async|abstract|final|internal|pub)\s+)*(?:(?:class|interface|enum|struct|trait|impl|namespace|module|function|def|fn|func)\s+\w|(?:const|let|var)\s+\w+\s*=\s*(?:async\s+)?(?:\([^)]*\)|\w+)\s*=>)/
+const METHOD_HEAD = /^\s*(?:(?:export|public|private|protected|static|async|abstract|final|internal|pub)\s+)*(?:[\w<>[\],?]+\s+)?(?!if\b|for\b|while\b|switch\b|catch\b)\w+\s*\(/
+const METHOD_THROWS = /^throws\s+[\w, ]+$/
+
+function isMethodDeclaration(source: string): boolean {
+  const head = METHOD_HEAD.exec(source)
+  if (!head) return false
+  const open = head[0].length - 1
+  const brace = source.indexOf('{', open)
+  if (brace < 0) return false
+  const close = source.lastIndexOf(')', brace)
+  if (close < open) return false
+  if (source.slice(open + 1, close).includes(';')) return false
+  const tail = source.slice(close + 1, brace).trim()
+  if (!tail) return true
+  if (tail.startsWith(':')) {
+    const rest = tail.slice(1).trim()
+    return rest.length > 0 && !rest.includes('=') && !rest.includes('{')
+  }
+  return METHOD_THROWS.test(tail)
+}
+
 /** A bounded local declaration index, useful even without a language server. */
 export function reviewOutline(text: string): { line: number; name: string }[] {
   const items: { line: number; name: string }[] = []
@@ -28,7 +59,8 @@ export function reviewOutline(text: string): { line: number; name: string }[] {
   for (const match of text.matchAll(/^.*$/gm)) {
     const source = match[0]
     line++
-    if (/^\s*(?:(?:export|public|private|protected|static|async|abstract|final|internal|pub)\s+)*(?:(?:class|interface|enum|struct|trait|impl|namespace|module|function|def|fn|func)\s+\w|(?:const|let|var)\s+\w+\s*=\s*(?:async\s+)?(?:\([^)]*\)|\w+)\s*=>|(?:[\w<>[\],?]+\s+)?(?!if\b|for\b|while\b|switch\b|catch\b)\w+\s*\([^;]*\)\s*(?::\s*[^={]+)?(?:throws\s+[\w, ]+)?\s*\{)/.test(source)) {
+    if (source.length > OUTLINE_MAX_LINE) continue
+    if (DECLARATION_KEYWORD.test(source) || isMethodDeclaration(source)) {
       items.push({ line, name: source.trim().slice(0, 160) })
       if (items.length === 2000) break
     }

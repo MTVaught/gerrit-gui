@@ -4,7 +4,7 @@ import type { AccountInfo, ChangeAction, ChangeView } from '../../../shared/type
 import { READY_TO_MERGE_TAG } from '../../../shared/constants.ts'
 import { accountKey, addMerger, displayName, mergerTags, mergersFor, preferredKey } from '../../../shared/model.ts'
 import { api } from '../api.ts'
-import { useNames } from '../names.ts'
+import { rememberAccounts, useNames } from '../names.ts'
 import { useSettings } from '../settings-context.ts'
 import { actionClass, type ActionSpec } from './actions.ts'
 import { OwnerReviewOptions } from './OwnerReviewOptions.tsx'
@@ -108,6 +108,7 @@ export function MergerPicker(props: { view: ChangeView; spec: ActionSpec; onAct:
   }
 
   function pickOther(a: AccountInfo) {
+    if (a._account_id > 0) rememberAccounts([a])
     setOther(a)
     setChoice(preferredKey(a))
     setQ('')
@@ -123,8 +124,11 @@ export function MergerPicker(props: { view: ChangeView; spec: ActionSpec; onAct:
     if (!chosen || spec.disabled) return
     setOpen(false)
     rememberLast(c.project, chosen)
-    if (remember && otherKey === chosen) await save({ mergers: addMerger(rules, c.project, chosen) })
-    await props.onAct({ type: 'requestMerge', id: c._number, merger: chosen, patchSet: v.patchSet, replace: mergerTags(c) })
+    const tasks: Promise<unknown>[] = [
+      props.onAct({ type: 'requestMerge', id: c._number, merger: chosen, patchSet: v.patchSet, replace: mergerTags(c) }),
+    ]
+    if (remember && otherKey === chosen) tasks.push(save({ mergers: addMerger(rules, c.project, chosen) }))
+    await Promise.all(tasks)
   }
 
   const size = props.small ? 'sm' : ''

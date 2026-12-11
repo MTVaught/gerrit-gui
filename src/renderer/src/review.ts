@@ -69,5 +69,5 @@ export function reviewLanguage(path: string): string {
     yaml: 'yaml', yml: 'yaml', sh: 'shell', bash: 'shell', sql: 'sql',
     md: 'markdown', toml: 'ini', ini: 'ini',
   }
-  return name === 'dockerfile' ? 'dockerfile' : languages[extension] ?? 'plaintext'
+  return name === 'dockerfile' ? 'dockerfile' : Object.hasOwn(languages, extension) ? languages[extension]! : 'plaintext'
 }

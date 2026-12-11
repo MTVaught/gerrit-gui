@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { PRIORITY_TAG } from '../../../shared/constants.ts'
 import { isPriority } from '../../../shared/model.ts'
 import type { ChangeAction, ChangeInfo } from '../../../shared/types.ts'
@@ -10,7 +9,6 @@ export function PriorityFlag({ change, onAct, compact = false }: {
   onAct: (action: ChangeAction) => Promise<void>
   compact?: boolean
 }) {
-  const [busy, setBusy] = useState(false)
   if (change.status === 'MERGED') return null
   const priority = isPriority(change)
   const label = priority ? `Clear priority on #${change._number}` : `Mark #${change._number} as priority`
@@ -20,16 +18,10 @@ export function PriorityFlag({ change, onAct, compact = false }: {
       title={label}
       aria-label={label}
       aria-pressed={priority}
-      disabled={busy}
-      onClick={async (event) => {
+      onClick={(event) => {
         event.stopPropagation()
-        setBusy(true)
-        try {
-          const tags = priority ? { remove: [PRIORITY_TAG] } : { add: [PRIORITY_TAG] }
-          await onAct({ type: 'hashtag', id: change._number, ...tags })
-        } finally {
-          setBusy(false)
-        }
+        const tags = priority ? { remove: [PRIORITY_TAG] } : { add: [PRIORITY_TAG] }
+        void onAct({ type: 'hashtag', id: change._number, ...tags })
       }}
     >
       <FlagIcon />

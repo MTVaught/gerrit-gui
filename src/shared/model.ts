@@ -256,7 +256,7 @@ export function slackUrl(text: string): string | null {
   } catch {
     return null
   }
-  if (u.protocol !== 'https:') return null
+  if (u.protocol !== 'https:' || u.username || u.password) return null
   const host = u.hostname.toLowerCase()
   if (host !== 'slack.com' && !host.endsWith('.slack.com')) return null
   return s
@@ -1116,11 +1116,20 @@ export function explainView(v: ChangeView): string[] {
   return out
 }
 
+const SAFE_QUERY_TOKEN = /^[\p{L}\p{N}._%+@/-]+$/u
+const SAFE_TAG_TOKEN = /^[\p{L}\p{N}._%+@:/-]+$/u
+
+function queryTermValue(value: string, allowColon = false): string {
+  const safe = allowColon ? SAFE_TAG_TOKEN : SAFE_QUERY_TOKEN
+  if (value.length > 0 && !value.startsWith('-') && safe.test(value)) return value
+  return `"${value.replace(/[\x00-\x1f\x7f]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
 function projectScope(projects: string[]): string {
   const terms = projects
     .map((p) => p.trim())
     .filter(Boolean)
-    .map((p) => (p.endsWith('*') ? `projects:${p.slice(0, -1)}` : `project:${p}`))
+    .map((p) => (p.endsWith('*') ? `projects:${queryTermValue(p.slice(0, -1))}` : `project:${queryTermValue(p)}`))
   return terms.length === 0 ? '' : ` (${terms.join(' OR ')})`
 }
 
@@ -1146,14 +1155,15 @@ function projectScope(projects: string[]): string {
  * (the Debug page in Settings).
  */
 export function dashboardQueries(projects: string[] = [], selfKeys: string[] = [], members: string[] = [], selfRef = 'self'): { direct: string; wipScan: string; merged: string; team: string } {
-  const mine = [`owner:${selfRef}`, `reviewer:${selfRef}`, `hashtag:${READY_TO_MERGE_TAG}`, ...selfKeys.map((k) => `hashtag:${reviewerTag(k)}`)]
-  const owners = normalizeTeam(members).map((k) => `owner:${k}`)
-  const notOthersPrivate = `(owner:${selfRef} OR -is:private)`
+  const safeSelf = selfRef === 'self' || /^\d+$/.test(selfRef) ? selfRef : 'self'
+  const mine = [`owner:${safeSelf}`, `reviewer:${safeSelf}`, `hashtag:${READY_TO_MERGE_TAG}`, ...selfKeys.map((k) => `hashtag:${queryTermValue(reviewerTag(k), true)}`)]
+  const owners = normalizeTeam(members).map((k) => `owner:${queryTermValue(k)}`)
+  const notOthersPrivate = `(owner:${safeSelf} OR -is:private)`
   return {
     direct: `is:open (${mine.join(' OR ')}) ${notOthersPrivate}`,
-    wipScan: `is:open is:wip -owner:${selfRef} -is:private${projectScope(projects)}`,
-    merged: `is:merged (owner:${selfRef} OR reviewer:${selfRef}) -age:14d ${notOthersPrivate}`,
-    team: owners.length === 0 ? '' : `is:open -owner:${selfRef} -is:private (${owners.join(' OR ')})${projectScope(projects)}`,
+    wipScan: `is:open is:wip -owner:${safeSelf} -is:private${projectScope(projects)}`,
+    merged: `is:merged (owner:${safeSelf} OR reviewer:${safeSelf}) -age:14d ${notOthersPrivate}`,
+    team: owners.length === 0 ? '' : `is:open -owner:${safeSelf} -is:private (${owners.join(' OR ')})${projectScope(projects)}`,
   }
 }
 

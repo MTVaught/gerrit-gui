@@ -31,7 +31,12 @@ cat > "$work/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
-  'release view') echo false ;;
+  'release view')
+    if [ "${TEST_VIEW_ERROR:-}" = true ]; then
+      echo 'HTTP 502: Bad Gateway' >&2
+      exit 1
+    fi
+    echo false ;;
   'api repos/fixture/repo/actions/runs/42')
     printf '{"status":"completed","run_attempt":%s}\n' "$TEST_ATTEMPT" | jq -r "$4" ;;
   'api repos/fixture/repo/actions/runs/42/attempts/1/jobs')
@@ -52,6 +57,13 @@ if TAG=v1.2.3 TARGET=fixture ASSETS_DIR="$assets" "$root/scripts/publish-release
   exit 1
 fi
 grep -F 'already published' "$work/error"
+test ! -s "$TEST_MUTATIONS"
+
+if TEST_VIEW_ERROR=true TAG=v1.2.3 TARGET=fixture ASSETS_DIR="$assets" "$root/scripts/publish-release.sh" >"$work/error" 2>&1; then
+  echo 'A transient gh release view error fell through to draft creation.' >&2
+  exit 1
+fi
+grep -F 'Failed to inspect release v1.2.3' "$work/error"
 test ! -s "$TEST_MUTATIONS"
 
 export TEST_ATTEMPT=1 TEST_RUNNER_ID=0 TEST_ANNOTATION='The job was not acquired by Runner of type hosted even after multiple attempts'

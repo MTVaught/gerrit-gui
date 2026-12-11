@@ -1,10 +1,13 @@
 // Everything the UI can ask for, independent of Electron. The Electron main
 // process exposes it over IPC; src/server exposes it over local HTTP for
 // running the UI in a browser (e.g. over VS Code port forwarding).
+import { createHmac, randomBytes } from 'node:crypto'
 import { GerritClient, GerritError, type FetchLike } from './gerrit.ts'
-import { fetchChange, fetchDashboard } from './dashboard.ts'
+import { clearDeltaCache, fetchChange, fetchDashboard } from './dashboard.ts'
 import { IN_PERSON_REVIEW_KEY, READY_TO_MERGE_KEY, READY_TO_MERGE_TAG, REVIEW_REQUESTED_KEY, SEQUENCE_TAG } from '../shared/constants.ts'
-import { mergerTag, preferredKey, requestedPatchSetsValue, reviewerTag, teamMembers } from '../shared/model.ts'
+import { accountKey, accountKeys, mergerTag, preferredKey, requestedPatchSetsValue, reviewerTag, teamMembers } from '../shared/model.ts'
+import { normalizeServerUrl } from '../shared/url.ts'
+import { allowLocalTestHttp } from './transport-policy.ts'
 import type {
   AccountInfo,
   ChangeAction,
@@ -35,6 +38,7 @@ export interface Credentials {
 export interface SettingsStore {
   getStatus(): Promise<SettingsStatus>
   getCredentials(): Promise<Credentials | null>
+  getConnectionGeneration?(): number
   save(input: SettingsInput): Promise<void>
   patch?(input: Partial<SettingsInput>): Promise<SettingsStatus>
 }
@@ -76,18 +80,64 @@ export interface Service {
   setPretend(key: string | null): Promise<AccountInfo | null>
 }
 
-/**
- * The username behind whatever names an account (username, email, id), for
- * the keys the application writes. An unknown key is kept as typed, so an
- * entry the server cannot resolve still tags something.
- */
-async function usernameFor(g: GerritClient, key: string): Promise<string> {
-  try {
-    return preferredKey(await g.account(key)) ?? key
-  } catch (e) {
-    if ((e as GerritError).status === 404) return key
-    throw e
+const ACCOUNT_CACHE_MAX = 2000
+const MAX_CONCURRENCY = 6
+const MAX_REVIEWER_BATCH = 50
+const MAX_SEQUENCE_BATCH = 100
+const MAX_LOOKUP_KEYS = 200
+
+function requireChangeId(id: unknown): number {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('Invalid change id')
+  return id
+}
+
+function requireNonEmptyString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) throw new Error(`Invalid ${label}`)
+  return value
+}
+
+function requireStringBatch(values: unknown, label: string, max: number): string[] {
+  if (!Array.isArray(values)) throw new Error(`Invalid ${label}`)
+  if (values.length > max) throw new Error(`Too many ${label} (maximum ${max})`)
+  return values.map(v => requireNonEmptyString(v, label))
+}
+
+function requireIdBatch(values: unknown, label: string, max: number): number[] {
+  if (!Array.isArray(values)) throw new Error(`Invalid ${label}`)
+  if (values.length > max) throw new Error(`Too many ${label} (maximum ${max})`)
+  const unique: number[] = []
+  const seen = new Set<number>()
+  for (const v of values) {
+    const id = requireChangeId(v)
+    if (!seen.has(id)) {
+      seen.add(id)
+      unique.push(id)
+    }
   }
+  return unique
+}
+
+async function mapBounded<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let index = 0
+  let firstError: unknown
+  let hasError = false
+  const worker = async () => {
+    while (index < items.length) {
+      const i = index++
+      try {
+        results[i] = await fn(items[i]!)
+      } catch (e) {
+        if (!hasError) {
+          firstError = e
+          hasError = true
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  if (hasError) throw firstError
+  return results
 }
 
 /** Turn a failed /accounts/self call into something a user can act on. */
@@ -111,7 +161,14 @@ export function explainConnectionError(e: unknown): string {
   }
 }
 
-export function createService(store: SettingsStore, fetchImpl: FetchLike): Service {
+export interface ServiceOptions {
+  /** Optional caller-scoped expected connection generation (e.g. AsyncLocalStorage in Electron IPC). */
+  getExpectedConnectionGeneration?: () => number | undefined
+  /** Optional composite connection generation matching getExpectedConnectionGeneration. */
+  getCurrentConnectionGeneration?: () => number
+}
+
+export function createService(store: SettingsStore, fetchImpl: FetchLike, options: ServiceOptions = {}): Service {
   // Who the board is shown as, when not the signed-in user: set on the Debug
   // page, kept for the life of the process only. Every client handed out
   // while it is set is read-only (see GerritClient.pretendAs).
@@ -120,17 +177,137 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
   let activeActions = 0
   let actionsDrained: (() => void) | undefined
 
+  // Session caches scoped to the active credential identity so redundant
+  // GET /accounts/self and GET /accounts/{key}/detail round-trips are skipped.
+  // An ephemeral per-process HMAC key ensures plaintext passwords are never
+  // retained in long-lived heap memory as cache keys.
+  const cacheHmacKey = randomBytes(32)
+  let cacheGeneration = 0
+  let selfCacheKey: string | null = null
+  let selfCachePromise: Promise<AccountInfo> | null = null
+  let accountCacheIdentity: string | null = null
+  const accountCache = new Map<string, AccountInfo>()
+
+  function clearSessionCaches(): void {
+    cacheGeneration++
+    selfCacheKey = null
+    selfCachePromise = null
+    accountCacheIdentity = null
+    accountCache.clear()
+    clearDeltaCache()
+  }
+
+  function identityFor(creds: Credentials): string {
+    return `${creds.serverUrl}\0${creds.username}`
+  }
+
+  function credentialFingerprint(creds: Credentials): string {
+    return createHmac('sha256', cacheHmacKey)
+      .update(`${creds.serverUrl.length}:${creds.serverUrl}\0${creds.username.length}:${creds.username}\0${creds.password}`)
+      .digest('hex')
+  }
+
+  function ensureAccountCache(identity: string): void {
+    if (accountCacheIdentity === identity) return
+    accountCacheIdentity = identity
+    accountCache.clear()
+  }
+
+  function rememberAccounts(identity: string, accounts: Iterable<AccountInfo | undefined | null>, gen: number): void {
+    if (gen !== cacheGeneration) return
+    ensureAccountCache(identity)
+    for (const account of accounts) {
+      if (!account || !Number.isFinite(account._account_id) || account._account_id <= 0) continue
+      if (accountCache.size >= ACCOUNT_CACHE_MAX) accountCache.clear()
+      accountCache.set(String(account._account_id), account)
+      for (const key of accountKeys(account)) accountCache.set(key, account)
+    }
+  }
+
+  function rememberChangeAccounts(identity: string, changes: ChangeInfo[], gen: number): void {
+    if (gen !== cacheGeneration) return
+    const accounts: AccountInfo[] = []
+    for (const c of changes) {
+      accounts.push(c.owner)
+      if (c.reviewers?.REVIEWER) accounts.push(...c.reviewers.REVIEWER)
+      if (c.reviewers?.CC) accounts.push(...c.reviewers.CC)
+    }
+    rememberAccounts(identity, accounts, gen)
+  }
+
+  function cachedAccount(identity: string, ref: string): AccountInfo | null {
+    if (accountCacheIdentity !== identity) return null
+    const trimmed = ref.trim()
+    return accountCache.get(trimmed) ?? accountCache.get(accountKey(trimmed)) ?? null
+  }
+
+  async function resolveAccount(g: GerritClient, identity: string, ref: string, gen: number): Promise<AccountInfo> {
+    const hit = cachedAccount(identity, ref)
+    if (hit) return hit
+    const account = await g.account(ref)
+    rememberAccounts(identity, [account], gen)
+    return account
+  }
+
+  async function usernameFor(g: GerritClient, identity: string, key: string, gen: number): Promise<string> {
+    try {
+      return preferredKey(await resolveAccount(g, identity, key, gen)) ?? key
+    } catch (e) {
+      if ((e as GerritError).status === 404) return key
+      throw e
+    }
+  }
+
+  const currentConnGen = (): number => options.getCurrentConnectionGeneration?.() ?? store.getConnectionGeneration?.() ?? 0
+
   /** A client as the signed-in user, whatever the Debug page says. */
-  async function realClient(): Promise<GerritClient> {
+  async function realClient(opts: { useSelfCache?: boolean } = {}): Promise<{ client: GerritClient; credDigest: string; identity: string; gen: number; connGen: number }> {
+    const gen = cacheGeneration
+    const startConnGen = options.getExpectedConnectionGeneration?.() ?? currentConnGen()
     const creds = await store.getCredentials()
+    const endConnGen = currentConnGen()
+    if (endConnGen !== startConnGen || gen !== cacheGeneration) {
+      throw new Error('Connection changed. The old request was discarded.')
+    }
     if (!creds) throw new Error('Gerrit server and credentials are not configured')
-    return new GerritClient(creds.serverUrl, creds.username, creds.password, fetchImpl)
+    const g = new GerritClient(creds.serverUrl, creds.username, creds.password, fetchImpl)
+    const identity = identityFor(creds)
+    const credDigest = credentialFingerprint(creds)
+    if (opts.useSelfCache !== false) {
+      g.selfLoader = () => {
+        if (gen === cacheGeneration && selfCacheKey === credDigest && selfCachePromise) return selfCachePromise
+        const raw = new GerritClient(creds.serverUrl, creds.username, creds.password, fetchImpl)
+        const pending = raw.self().then(
+          (account) => {
+            rememberAccounts(identity, [account], gen)
+            return account
+          },
+          (error) => {
+            if (selfCachePromise === pending) {
+              selfCacheKey = null
+              selfCachePromise = null
+            }
+            throw error
+          },
+        )
+        if (gen === cacheGeneration) {
+          selfCacheKey = credDigest
+          selfCachePromise = pending
+        }
+        return pending
+      }
+    }
+    return { client: g, credDigest, identity, gen, connGen: endConnGen }
+  }
+
+  async function clientWithIdentity(): Promise<{ client: GerritClient; identity: string; gen: number }> {
+    const { client: g, identity, gen } = await realClient()
+    g.pretendAs = pretend
+    return { client: g, identity, gen }
   }
 
   async function client(): Promise<GerritClient> {
-    const g = await realClient()
-    g.pretendAs = pretend
-    return g
+    return (await clientWithIdentity()).client
   }
 
   async function withWrite<T>(run: () => Promise<T>): Promise<T> {
@@ -151,29 +328,74 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
 
   return {
     getSettings: () => store.getStatus(),
-    saveSettings: (input) => store.save(input),
+    saveSettings: async (input) => {
+      const before = pretend ? await store.getStatus().catch(() => null) : null
+      const beforeConnGen = store.getConnectionGeneration?.()
+      await store.save(input)
+      if (pretend) {
+        const afterConnGen = store.getConnectionGeneration?.()
+        if (beforeConnGen !== undefined && afterConnGen !== undefined) {
+          if (beforeConnGen !== afterConnGen) pretend = null
+        } else {
+          let normalizedUrl = input.serverUrl.trim()
+          try { normalizedUrl = normalizeServerUrl(input.serverUrl, allowLocalTestHttp()) } catch { /* keep raw */ }
+          if (!before || before.serverUrl !== normalizedUrl || before.username !== input.username.trim()) {
+            pretend = null
+          }
+        }
+      }
+      clearSessionCaches()
+    },
     patchSettings: async (input) => {
-      if (store.patch) return store.patch(input)
-      await store.save({ ...await store.getStatus(), ...input })
-      return store.getStatus()
+      const before = pretend ? await store.getStatus().catch(() => null) : null
+      const beforeConnGen = store.getConnectionGeneration?.()
+      const saved = store.patch
+        ? await store.patch(input)
+        : (await store.save({ ...await store.getStatus(), ...input }), await store.getStatus())
+      if (pretend) {
+        const afterConnGen = store.getConnectionGeneration?.()
+        if (beforeConnGen !== undefined && afterConnGen !== undefined) {
+          if (beforeConnGen !== afterConnGen) pretend = null
+        } else if (!before || before.serverUrl !== saved.serverUrl || before.username !== saved.username) {
+          pretend = null
+        }
+      }
+      if ('serverUrl' in input || 'username' in input || 'password' in input) clearSessionCaches()
+      return saved
     },
 
     async testConnection() {
-      const g = await realClient()
+      const { client: g, credDigest, identity, gen } = await realClient({ useSelfCache: false })
       try {
-        return await g.self()
+        const account = await g.self()
+        if (gen === cacheGeneration) {
+          selfCacheKey = credDigest
+          selfCachePromise = Promise.resolve(account)
+          rememberAccounts(identity, [account], gen)
+        }
+        return account
       } catch (e) {
+        if (gen === cacheGeneration) {
+          selfCacheKey = null
+          selfCachePromise = null
+        }
         throw new Error(explainConnectionError(e))
       }
     },
 
     async fetchDashboard() {
-      const [g, status] = await Promise.all([client(), store.getStatus()])
-      return fetchDashboard(g, status.projects, teamMembers(status))
+      const [{ client: g, identity, gen }, status] = await Promise.all([clientWithIdentity(), store.getStatus()])
+      const data = await fetchDashboard(g, status.projects, teamMembers(status))
+      if (!g.pretendAs) rememberAccounts(identity, [data.self], gen)
+      rememberChangeAccounts(identity, [...data.open, ...data.merged], gen)
+      return data
     },
 
     async fetchChange(id) {
-      return fetchChange(await client(), id)
+      const { client: g, identity, gen } = await clientWithIdentity()
+      const c = await fetchChange(g, id)
+      rememberChangeAccounts(identity, [c], gen)
+      return c
     },
 
     reviewBlame: async (link, path) => (await client()).blame(link, path),
@@ -216,7 +438,7 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
 
     async act(action) {
       return withWrite(async () => {
-        const g = await client()
+        const { client: g, identity, gen } = await clientWithIdentity()
         switch (action.type) {
           case 'requestReview':
             // A ready-to-merge tag (and the merger named with it) from an earlier
@@ -238,7 +460,7 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
           case 'requestMerge': {
             // The state tag and the addressee go in one request; a previous
             // merger tag leaves in the same one, so exactly one person is named.
-            const tag = mergerTag(await usernameFor(g, action.merger))
+            const tag = mergerTag(await usernameFor(g, identity, action.merger, gen))
             const remove = (action.replace ?? []).filter((t) => t !== tag)
             await g.setHashtags(action.id, [READY_TO_MERGE_TAG, tag], remove)
             // The patch set the tag is for. Only the owner can write it, which
@@ -267,19 +489,40 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
             await g.setHashtags(action.id, action.add, action.remove)
             return
           case 'setSequence': {
+            requireChangeId(action.id)
+            const add = requireIdBatch(action.add, 'sequence additions', MAX_SEQUENCE_BATCH)
+            const remove = requireIdBatch(action.remove, 'sequence removals', MAX_SEQUENCE_BATCH)
+            if (add.length + remove.length > MAX_SEQUENCE_BATCH) {
+              throw new Error(`Too many sequence changes (maximum ${MAX_SEQUENCE_BATCH})`)
+            }
+            const addSet = new Set(add)
+            if (remove.some(n => addSet.has(n))) {
+              throw new Error('Sequence additions and removals cannot overlap.')
+            }
             // Check all additions before the first write to avoid a partial sequence.
-            const members = await Promise.all(action.add.map(n => g.change(n)))
+            const members = await mapBounded(add, MAX_CONCURRENCY, n => g.change(n))
             if (members.some(c => c.is_private)) {
               throw new Error('Private changes cannot be added to a sequence. Make the changes public first.')
             }
-            // One request per change; Gerrit has no bulk tag write.
-            for (const n of action.add) await g.setHashtags(n, [SEQUENCE_TAG])
-            for (const n of action.remove) await g.setHashtags(n, [], [SEQUENCE_TAG])
+            // Each target is a distinct change, so tag writes can proceed with bounded concurrency.
+            const writes: Array<() => Promise<unknown>> = [
+              ...add.map((n) => () => g.setHashtags(n, [SEQUENCE_TAG])),
+              ...remove.map((n) => () => g.setHashtags(n, [], [SEQUENCE_TAG])),
+            ]
+            await mapBounded(writes, MAX_CONCURRENCY, async (run) => { await run() })
             return
           }
           case 'addReviewer':
-            await g.addReviewer(action.id, action.reviewer)
+            await g.addReviewer(action.id, requireNonEmptyString(action.reviewer, 'reviewer'))
             return
+          case 'addReviewers': {
+            const id = requireChangeId(action.id)
+            const reviewers = requireStringBatch(action.reviewers, 'reviewers', MAX_REVIEWER_BATCH)
+            for (const reviewer of reviewers) {
+              await g.addReviewer(id, reviewer)
+            }
+            return
+          }
           case 'removeReviewer':
             await g.removeReviewer(action.id, action.accountId)
             return
@@ -287,18 +530,51 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
             // The tag names a person, so the input has to be one account. The
             // lookup also turns whatever was typed into the username (or the
             // email of an account without one), which is what the tag stores.
+            const reviewer = requireNonEmptyString(action.reviewer, 'reviewer')
             let account: AccountInfo
             try {
-              account = await g.account(action.reviewer)
+              account = await resolveAccount(g, identity, reviewer, gen)
             } catch (e) {
-              if ((e as GerritError).status === 404) throw new Error(`No account matches "${action.reviewer}". A primary reviewer is one person; groups cannot be tagged.`)
+              if ((e as GerritError).status === 404) throw new Error(`No account matches "${reviewer}". A primary reviewer is one person; groups cannot be tagged.`)
               throw e
             }
             const key = preferredKey(account)
-            if (!key) throw new Error(`${account.name ?? action.reviewer} has neither a username nor an email address, so there is nothing to tag.`)
+            if (!key) throw new Error(`${account.name ?? reviewer} has neither a username nor an email address, so there is nothing to tag.`)
             // Adding an existing reviewer is a no-op in Gerrit, so no check first.
             await g.addReviewer(action.id, String(account._account_id))
             await g.setHashtags(action.id, [reviewerTag(key)])
+            return
+          }
+          case 'addPrimaryReviewers': {
+            const id = requireChangeId(action.id)
+            const reviewers = requireStringBatch(action.reviewers, 'reviewers', MAX_REVIEWER_BATCH)
+            const skipAdd = action.skipAdd === undefined ? [] : requireStringBatch(action.skipAdd, 'skipAdd', MAX_REVIEWER_BATCH)
+            // Resolve and validate every account before mutating so a typo or
+            // group fails cleanly without partial writes.
+            const resolved = await mapBounded(reviewers, MAX_CONCURRENCY, async (reviewer) => {
+              let account: AccountInfo
+              try {
+                account = await resolveAccount(g, identity, reviewer, gen)
+              } catch (e) {
+                if ((e as GerritError).status === 404) throw new Error(`No account matches "${reviewer}". A primary reviewer is one person; groups cannot be tagged.`)
+                throw e
+              }
+              const key = preferredKey(account)
+              if (!key) throw new Error(`${account.name ?? reviewer} has neither a username nor an email address, so there is nothing to tag.`)
+              return { reviewer, account, key }
+            })
+            const skip = new Set(skipAdd.map(accountKey))
+            const addedIds = new Set<number>()
+            const tags: string[] = []
+            for (const item of resolved) {
+              const tag = reviewerTag(item.key)
+              if (!tags.includes(tag)) tags.push(tag)
+              const already = skip.has(accountKey(item.reviewer)) || skip.has(String(item.account._account_id)) || accountKeys(item.account).some(k => skip.has(k))
+              if (already || addedIds.has(item.account._account_id)) continue
+              addedIds.add(item.account._account_id)
+              await g.addReviewer(id, String(item.account._account_id))
+            }
+            if (tags.length) await g.setHashtags(id, tags)
             return
           }
           case 'removePrimaryReviewer': {
@@ -319,13 +595,56 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
       })
     },
 
-    suggestReviewers: async (id, q) => (await client()).suggestReviewers(id, q),
-    suggestAccounts: async (q) => (await client()).suggestAccounts(q),
-    lookupAccounts: async (keys) => (keys.length ? (await client()).accountsByKey(keys) : []),
+    suggestReviewers: async (id, q) => {
+      const { client: g, identity, gen } = await clientWithIdentity()
+      const suggestions = await g.suggestReviewers(id, q)
+      rememberAccounts(identity, suggestions.map(s => s.account), gen)
+      return suggestions
+    },
+    suggestAccounts: async (q) => {
+      const { client: g, identity, gen } = await clientWithIdentity()
+      const accounts = await g.suggestAccounts(q)
+      rememberAccounts(identity, accounts, gen)
+      return accounts
+    },
+    lookupAccounts: async (keys) => {
+      if (!Array.isArray(keys)) throw new Error('Invalid account keys')
+      if (keys.length > MAX_LOOKUP_KEYS) throw new Error(`Too many account keys (maximum ${MAX_LOOKUP_KEYS})`)
+      if (!keys.length) return []
+      const { client: g, identity, gen } = await clientWithIdentity()
+      const found: AccountInfo[] = []
+      const seenIds = new Set<number>()
+      const missing: string[] = []
+      for (const key of keys) {
+        if (typeof key !== 'string' || key.trim().length === 0) continue
+        const hit = cachedAccount(identity, key)
+        if (hit) {
+          if (!seenIds.has(hit._account_id)) {
+            seenIds.add(hit._account_id)
+            found.push(hit)
+          }
+        } else {
+          missing.push(key)
+        }
+      }
+      if (missing.length) {
+        const fetched = await g.accountsByKey(missing)
+        rememberAccounts(identity, fetched, gen)
+        for (const account of fetched) {
+          if (!seenIds.has(account._account_id)) {
+            seenIds.add(account._account_id)
+            found.push(account)
+          }
+        }
+      }
+      return found
+    },
     changeUrl: async (link) => (await client()).changeUrl(link),
     async inspectChange(id) {
-      const g = await client()
+      const { client: g, identity, gen } = await clientWithIdentity()
       const [self, change] = await Promise.all([g.self(), g.change(id)])
+      if (!g.pretendAs) rememberAccounts(identity, [self], gen)
+      rememberChangeAccounts(identity, [change], gen)
       return { self, change }
     },
 
@@ -341,13 +660,18 @@ export function createService(store: SettingsStore, fetchImpl: FetchLike): Servi
           pretend = null
           return null
         }
-        const g = await realClient()
+        const { client: g, identity, gen, connGen } = await realClient()
+        let resolved: AccountInfo
         try {
-          pretend = await g.account(key.trim())
+          resolved = await resolveAccount(g, identity, key.trim(), gen)
         } catch (e) {
           if ((e as GerritError).status === 404) throw new Error(`No account matches "${key}". Enter a username, an email address or an account id.`)
           throw e
         }
+        if (gen !== cacheGeneration || currentConnGen() !== connGen) {
+          throw new Error('Connection changed while switching the board. Try again.')
+        }
+        pretend = resolved
         return pretend
       } finally {
         switchingPretend = false

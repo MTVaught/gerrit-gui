@@ -39,7 +39,7 @@ export function patchReviewPreferences(current: ReviewPreferences, patch: Partia
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Invalid review preferences')
   const next = parseReviewPreferences({ ...current, ...patch })
   for (const [name, value] of Object.entries(patch)) {
-    if (!(name in current) || next[name as keyof ReviewPreferences] !== value) throw new Error('Invalid review preference')
+    if (!Object.hasOwn(current, name) || next[name as keyof ReviewPreferences] !== value) throw new Error('Invalid review preference')
   }
   return next
 }

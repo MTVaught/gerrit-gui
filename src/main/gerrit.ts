@@ -6,6 +6,74 @@ const XSSI_PREFIX = ")]}'"
 // Gerrit copies older reviewed flags when a patch set has no review rows.
 // This reserved pseudo-path keeps an explicit empty state without marking a file.
 const UNREVIEWED_MARKER = '/GERRIT_GUI_UNREVIEWED'
+// Permits usernames and email addresses (including Unicode letters) while
+// blocking whitespace, quotes, colons, wildcards, and Gerrit query operators.
+const SAFE_ACCOUNT_KEY = /^[\p{L}\p{N}._%+@-]+$/u
+const REQUEST_TIMEOUT_MS = 30_000
+const MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const contentLength = Number(res.headers?.get?.('content-length'))
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`response exceeds ${maxBytes} bytes`)
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error(`response exceeds ${maxBytes} bytes`)
+    return text
+  }
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new Error(`response exceeds ${maxBytes} bytes`)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
+function requireChangeId(id: number): number {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) throw new Error('Invalid change id')
+  return id
+}
+
+function requirePositiveInt(value: number, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`Invalid ${label}`)
+  return value
+}
+
+function requireEncodedId(value: string, label: string): string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value === '.' ||
+    value === '..' ||
+    value.includes('..') ||
+    /[/\\?#\s\x00-\x1f\x7f]/.test(value) ||
+    /%(?:5c|2e|3f|23|25|00)/i.test(value)
+  ) {
+    throw new Error(`Invalid ${label}`)
+  }
+  return value
+}
+
+function encodePathSegment(value: string, label: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value === '.' || value === '..') {
+    throw new Error(`Invalid ${label}`)
+  }
+  return encodeURIComponent(value)
+}
 
 export class GerritError extends Error {
   status: number
@@ -48,6 +116,8 @@ export class GerritClient {
    * lets the user see or do (private changes, +2 rights) is unchanged.
    */
   pretendAs: AccountInfo | null = null
+  /** Optional session-scoped self loader supplied by Service to avoid redundant GET /accounts/self calls. */
+  selfLoader?: () => Promise<AccountInfo>
 
   constructor(serverUrl: string, username: string, password: string, fetchImpl: FetchLike = (u, i) => fetch(u, i)) {
     // Validate before creating the Authorization header, including credentials
@@ -55,6 +125,11 @@ export class GerritClient {
     this.base = validateServerUrl(serverUrl, allowLocalTestHttp()).href.replace(/\/+$/, '')
     this.auth = 'Basic ' + Buffer.from(`${username}:${password}`).toString('base64')
     this.fetchImpl = fetchImpl
+  }
+
+  /** Normalized server base URL, for scoping per-server caches. */
+  get serverKey(): string {
+    return this.base
   }
 
   private async req<T>(method: string, path: string, body?: unknown, query?: URLSearchParams): Promise<T> {
@@ -68,6 +143,7 @@ export class GerritClient {
         method,
         // Do not send credentials through redirects, including TLS downgrades.
         redirect: 'error',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         headers: {
           Authorization: this.auth,
           Accept: 'application/json',
@@ -82,7 +158,12 @@ export class GerritClient {
       const detail = [cause?.code, cause?.message ?? (e as Error).message].filter(Boolean).join(' ')
       throw new GerritError(`Cannot reach ${url}: ${detail}`, 0)
     }
-    const text = await res.text()
+    let text: string
+    try {
+      text = await readBoundedText(res, MAX_RESPONSE_BYTES)
+    } catch (e) {
+      throw new GerritError(`${method} ${path}: ${(e as Error).message}`, res.status)
+    }
     if (!res.ok) {
       throw new GerritError(`${method} ${path}: ${res.status} ${text.trim() || res.statusText}`, res.status)
     }
@@ -92,7 +173,8 @@ export class GerritClient {
   }
 
   self(): Promise<AccountInfo> {
-    return this.pretendAs ? Promise.resolve(this.pretendAs) : this.req('GET', '/accounts/self')
+    if (this.pretendAs) return Promise.resolve(this.pretendAs)
+    return this.selfLoader ? this.selfLoader() : this.req('GET', '/accounts/self')
   }
 
   /** What the search queries call the signed-in user: `self`, or the account id of the person the board is shown as. */
@@ -118,12 +200,12 @@ export class GerritClient {
   change(id: number): Promise<ChangeInfo> {
     const q = new URLSearchParams()
     for (const o of CHANGE_OPTIONS) q.append('o', o)
-    return this.req('GET', `/changes/${id}/detail`, undefined, q)
+    return this.req('GET', `/changes/${requireChangeId(id)}/detail`, undefined, q)
   }
 
   /** Check one revision against the destination branch. This is not submit approval. */
   mergeability(id: number, revision: string): Promise<MergeableInfo> {
-    return this.req('GET', `/changes/${id}/revisions/${encodeURIComponent(revision)}/mergeable`)
+    return this.req('GET', `/changes/${requireChangeId(id)}/revisions/${encodePathSegment(revision, 'revision')}/mergeable`)
   }
 
   /**
@@ -132,50 +214,57 @@ export class GerritClient {
    * revision ids. Keys starting with "/" are the commit message and merge list.
    */
   files(id: number, patchSet: number, base?: number): Promise<Record<string, FileInfo>> {
-    return this.req('GET', `/changes/${id}/revisions/${patchSet}/files`, undefined, new URLSearchParams(base === undefined ? {} : { base: String(base) }))
+    const params: Record<string, string> = base === undefined ? {} : { base: String(requirePositiveInt(base, 'base patch set')) }
+    return this.req('GET', `/changes/${requireChangeId(id)}/revisions/${requirePositiveInt(patchSet, 'patch set')}/files`, undefined, new URLSearchParams(params))
   }
 
   /** Full context means both sides are complete, including every unchanged line. */
   async diff(link: ChangeLink, path: string): Promise<ReviewDiff> {
+    const id = requireChangeId(link.id)
     if (!Number.isInteger(link.patchSet) || link.patchSet! < 1) throw new Error('A patch set is required for local review')
     const query = new URLSearchParams({ context: 'ALL', whitespace: 'IGNORE_NONE' })
-    if (link.basePatchSet !== undefined) query.set('base', String(link.basePatchSet))
-    const diff = await this.req<ReviewDiff>('GET', `/changes/${link.id}/revisions/${link.patchSet}/files/${encodeURIComponent(path)}/diff`, undefined, query)
+    if (link.basePatchSet !== undefined) query.set('base', String(requirePositiveInt(link.basePatchSet, 'base patch set')))
+    const diff = await this.req<ReviewDiff>('GET', `/changes/${id}/revisions/${link.patchSet}/files/${encodePathSegment(path, 'file path')}/diff`, undefined, query)
     if (diff.binary) throw new Error('Binary files cannot be displayed in local review. Open this change in Gerrit.')
     if (!Array.isArray(diff.content) || diff.content.some((c) => c.skip)) throw new Error('Gerrit did not return the full file. Open this change in Gerrit.')
     return diff
   }
 
   async reviewedFiles(link: ChangeLink): Promise<string[]> {
-    const paths = await this.req<string[]>('GET', `/changes/${link.id}/revisions/${link.patchSet}/files`, undefined, new URLSearchParams({ reviewed: '' }))
+    const paths = await this.req<string[]>('GET', `/changes/${requireChangeId(link.id)}/revisions/${requirePositiveInt(link.patchSet!, 'patch set')}/files`, undefined, new URLSearchParams({ reviewed: '' }))
     return paths.filter(path => path !== UNREVIEWED_MARKER)
   }
 
   async setFileReviewed(link: ChangeLink, path: string, reviewed: boolean): Promise<void> {
-    const files = `/changes/${link.id}/revisions/${link.patchSet}/files`
+    const files = `/changes/${requireChangeId(link.id)}/revisions/${requirePositiveInt(link.patchSet!, 'patch set')}/files`
+    const segment = encodePathSegment(path, 'file path')
     // Save before deleting so another window cannot trigger inheritance in between.
     if (!reviewed) await this.req('PUT', `${files}/${encodeURIComponent(UNREVIEWED_MARKER)}/reviewed`)
-    await this.req(reviewed ? 'PUT' : 'DELETE', `${files}/${encodeURIComponent(path)}/reviewed`)
+    await this.req(reviewed ? 'PUT' : 'DELETE', `${files}/${segment}/reviewed`)
   }
 
   blame(link: ChangeLink, path: string): Promise<ReviewBlame[]> {
-    return this.req('GET', `/changes/${link.id}/revisions/${link.patchSet}/files/${encodeURIComponent(path)}/blame`)
+    return this.req('GET', `/changes/${requireChangeId(link.id)}/revisions/${requirePositiveInt(link.patchSet!, 'patch set')}/files/${encodePathSegment(path, 'file path')}/blame`)
   }
   previewFix(id: number, patchSet: number, fix: FixSuggestion): Promise<Record<string, ReviewDiff>> {
-    return fix.fix_id ? this.req('GET', `/changes/${id}/revisions/${patchSet}/fixes/${encodeURIComponent(fix.fix_id)}/preview`)
-      : this.req('POST', `/changes/${id}/revisions/${patchSet}/fix:preview`, { fix_replacement_infos: fix.replacements })
+    const changeId = requireChangeId(id)
+    const ps = requirePositiveInt(patchSet, 'patch set')
+    return fix.fix_id ? this.req('GET', `/changes/${changeId}/revisions/${ps}/fixes/${encodePathSegment(fix.fix_id, 'fix id')}/preview`)
+      : this.req('POST', `/changes/${changeId}/revisions/${ps}/fix:preview`, { fix_replacement_infos: fix.replacements })
   }
   async applyProvidedFix(id: number, patchSet: number, fix: FixSuggestion): Promise<void> {
-    await this.req('POST', `/changes/${id}/revisions/current/fix:apply`, { originalPatchsetForFix: patchSet, fix_replacement_infos: fix.replacements })
+    await this.req('POST', `/changes/${requireChangeId(id)}/revisions/current/fix:apply`, { originalPatchsetForFix: requirePositiveInt(patchSet, 'patch set'), fix_replacement_infos: fix.replacements })
   }
   comments(id: number, drafts = false): Promise<Record<string, ReviewComment[]>> {
-    return this.req('GET', `/changes/${id}/${drafts ? 'drafts' : 'comments'}`, undefined, new URLSearchParams({ 'enable-context': 'true', 'context-padding': '2' }))
+    return this.req('GET', `/changes/${requireChangeId(id)}/${drafts ? 'drafts' : 'comments'}`, undefined, new URLSearchParams({ 'enable-context': 'true', 'context-padding': '2' }))
   }
   portedComments(id: number, patchSet: number, drafts = false): Promise<Record<string, ReviewComment[]>> {
-    return this.req('GET', `/changes/${id}/revisions/${patchSet}/${drafts ? 'ported_drafts' : 'ported_comments'}`)
+    return this.req('GET', `/changes/${requireChangeId(id)}/revisions/${requirePositiveInt(patchSet, 'patch set')}/${drafts ? 'ported_drafts' : 'ported_comments'}`)
   }
   capabilities(): Promise<Record<string, boolean>> { return this.req('GET', '/accounts/self/capabilities') }
   async saveDraft(id: number, patchSet: number, input: DraftCommentInput): Promise<ReviewComment> {
+    const changeId = requireChangeId(id)
+    const ps = requirePositiveInt(patchSet, 'patch set')
     const { id: draftId, ...body } = input
     if (body.path === '/PATCHSET_LEVEL') {
       // Overall drafts have no source position, even when their display anchor does.
@@ -185,58 +274,62 @@ export class GerritClient {
       delete body.parent
     }
     // IDs returned by Gerrit are already URL encoded, unlike file paths.
-    const draft = await this.req<ReviewComment>('PUT', `/changes/${id}/revisions/${patchSet}/drafts${draftId ? '/' + draftId : ''}`, body)
-    return { ...draft, path: draft.path ?? input.path, patch_set: patchSet }
+    const suffix = draftId ? '/' + requireEncodedId(draftId, 'draft id') : ''
+    const draft = await this.req<ReviewComment>('PUT', `/changes/${changeId}/revisions/${ps}/drafts${suffix}`, body)
+    return { ...draft, path: draft.path ?? input.path, patch_set: ps }
   }
   deleteDraft(id: number, patchSet: number, draftId: string): Promise<void> {
-    return this.req('DELETE', `/changes/${id}/revisions/${patchSet}/drafts/${draftId}`)
+    return this.req('DELETE', `/changes/${requireChangeId(id)}/revisions/${requirePositiveInt(patchSet, 'patch set')}/drafts/${requireEncodedId(draftId, 'draft id')}`)
   }
   async deleteComment(id: number, patchSet: number, commentId: string, reason: string): Promise<ReviewComment> {
-    const result = await this.req<ReviewComment>('POST', `/changes/${id}/revisions/${patchSet}/comments/${commentId}/delete`, { reason })
-    return { ...result, patch_set: patchSet }
+    const ps = requirePositiveInt(patchSet, 'patch set')
+    const result = await this.req<ReviewComment>('POST', `/changes/${requireChangeId(id)}/revisions/${ps}/comments/${requireEncodedId(commentId, 'comment id')}/delete`, { reason })
+    return { ...result, patch_set: ps }
   }
-  async applyFix(id: number, patchSet: number, fixId: string): Promise<void> { await this.req('POST', `/changes/${id}/revisions/${patchSet}/fixes/${encodeURIComponent(fixId)}/apply`) }
+  async applyFix(id: number, patchSet: number, fixId: string): Promise<void> {
+    await this.req('POST', `/changes/${requireChangeId(id)}/revisions/${requirePositiveInt(patchSet, 'patch set')}/fixes/${encodePathSegment(fixId, 'fix id')}/apply`)
+  }
   async submitReview(link: ChangeLink, input: SubmitReviewInput): Promise<void> {
-    const result = await this.req<{ reviewers?: Record<string, { error?: string; confirm?: boolean }> }>('POST', `/changes/${link.id}/revisions/${link.patchSet}/review`, input)
+    const result = await this.req<{ reviewers?: Record<string, { error?: string; confirm?: boolean }> }>('POST', `/changes/${requireChangeId(link.id)}/revisions/${requirePositiveInt(link.patchSet!, 'patch set')}/review`, input)
     const errors = Object.entries(result.reviewers ?? {}).flatMap(([reviewer, value]) => value.error ? [`${reviewer}: ${value.error}`] : value.confirm ? [`${reviewer}: Gerrit requires confirmation before adding this group. Add it in Gerrit, then retry.`] : [])
     if (errors.length) throw new Error(errors.join('\n'))
   }
 
   setReady(id: number) {
-    return this.req<void>('POST', `/changes/${id}/ready`, {})
+    return this.req<void>('POST', `/changes/${requireChangeId(id)}/ready`, {})
   }
 
   setWip(id: number) {
-    return this.req<void>('POST', `/changes/${id}/wip`, {})
+    return this.req<void>('POST', `/changes/${requireChangeId(id)}/wip`, {})
   }
 
   /** Gerrit's private flag: on, only the owner, reviewers and CCs can see the change. */
   setPrivate(id: number, isPrivate: boolean) {
-    return this.req<void>('POST', `/changes/${id}/${isPrivate ? 'private' : 'private.delete'}`, {})
+    return this.req<void>('POST', `/changes/${requireChangeId(id)}/${isPrivate ? 'private' : 'private.delete'}`, {})
   }
 
   vote(id: number, label: string, value: number, message?: string) {
-    return this.req<unknown>('POST', `/changes/${id}/revisions/current/review`, {
+    return this.req<unknown>('POST', `/changes/${requireChangeId(id)}/revisions/current/review`, {
       labels: { [label]: value },
       message: message || undefined,
     })
   }
 
   setHashtags(id: number, add: string[] = [], remove: string[] = []) {
-    return this.req<string[]>('POST', `/changes/${id}/hashtags`, { add, remove })
+    return this.req<string[]>('POST', `/changes/${requireChangeId(id)}/hashtags`, { add, remove })
   }
 
   /** Change-level key/value metadata. Writable by the change owner and admins. */
   setCustomKeyedValues(id: number, add: Record<string, string> = {}, remove: string[] = []) {
-    return this.req<Record<string, string>>('POST', `/changes/${id}/custom_keyed_values`, { add, remove })
+    return this.req<Record<string, string>>('POST', `/changes/${requireChangeId(id)}/custom_keyed_values`, { add, remove })
   }
 
   submit(id: number) {
-    return this.req<ChangeInfo>('POST', `/changes/${id}/submit`, {})
+    return this.req<ChangeInfo>('POST', `/changes/${requireChangeId(id)}/submit`, {})
   }
 
   addReviewer(id: number, reviewer: string) {
-    return this.req<unknown>('POST', `/changes/${id}/reviewers`, { reviewer })
+    return this.req<unknown>('POST', `/changes/${requireChangeId(id)}/reviewers`, { reviewer })
   }
 
   /**
@@ -244,21 +337,24 @@ export class GerritClient {
    * reviewer tag is written from. A group or an unknown name is a 404.
    */
   account(id: string): Promise<AccountInfo> {
-    return this.req('GET', `/accounts/${encodeURIComponent(id)}/detail`)
+    return this.req('GET', `/accounts/${encodePathSegment(id, 'account id')}/detail`)
   }
 
   removeReviewer(id: number, accountId: number) {
-    return this.req<void>('POST', `/changes/${id}/reviewers/${accountId}/delete`, {})
+    return this.req<void>('POST', `/changes/${requireChangeId(id)}/reviewers/${requirePositiveInt(accountId, 'account id')}/delete`, {})
   }
 
   suggestReviewers(id: number, q: string): Promise<SuggestedReviewerInfo[]> {
     const params = new URLSearchParams({ q, n: '8', 'reviewer-state': 'REVIEWER' })
-    return this.req('GET', `/changes/${id}/suggest_reviewers`, undefined, params)
+    return this.req('GET', `/changes/${requireChangeId(id)}/suggest_reviewers`, undefined, params)
   }
 
   /** Account search for the team picker in Settings: name, username or email prefix. */
   suggestAccounts(q: string): Promise<AccountInfo[]> {
-    const params = new URLSearchParams({ q: `is:active ${q}`, n: '8' })
+    const cleaned = q.trim().replace(/[\x00-\x1f\x7f]/g, '')
+    if (!cleaned) return Promise.resolve([])
+    const escaped = cleaned.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const params = new URLSearchParams({ q: `is:active "${escaped}"`, n: '8' })
     params.append('o', 'DETAILS')
     return this.req('GET', '/accounts/', undefined, params)
   }
@@ -268,9 +364,13 @@ export class GerritClient {
    * a merger tag or a Settings entry. One query for all of them.
    */
   accountsByKey(keys: string[]): Promise<AccountInfo[]> {
-    const terms = keys.map((k) => (k.includes('@') ? `email:${k}` : `username:${k}`))
+    const safe = keys
+      .filter((k): k is string => typeof k === 'string')
+      .map((k) => k.trim())
+      .filter((k) => k.length > 0 && k.length <= 254 && !k.startsWith('-') && SAFE_ACCOUNT_KEY.test(k))
+    const terms = safe.map((k) => (k.includes('@') ? `email:${k}` : `username:${k}`))
     if (terms.length === 0) return Promise.resolve([])
-    const params = new URLSearchParams({ q: terms.join(' OR '), n: String(keys.length + 5) })
+    const params = new URLSearchParams({ q: terms.join(' OR '), n: String(terms.length + 5) })
     params.append('o', 'DETAILS')
     return this.req('GET', '/accounts/', undefined, params)
   }

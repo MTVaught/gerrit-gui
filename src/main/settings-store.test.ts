@@ -341,3 +341,46 @@ for (const kind of ['plaintext', 'old-ciphertext', 'unreadable', 'trusted-locked
     run(`assert.equal(await store.getCredentials(),null); let sent=0; await assert.rejects(createService(store,async()=>{sent++;return new Response('{}')}).testConnection(),/not configured/); assert.equal(sent,0);`)
   })
 }
+
+test('save rejects non-string passwords and normalizes preferences so patch cannot be poisoned', async t => {
+  const { file } = await fixture(t)
+  const b = backend()
+  const store = settingsStore(file, b.value)
+  await store.save({ ...await store.getStatus(), ...A, password: 'valid-password' })
+
+  // Non-string password must fail before touching SecretStorage.session.
+  await assert.rejects(
+    store.save({ ...await store.getStatus(), password: true as unknown as string }),
+    /Invalid settings value/,
+  )
+  assert.equal((await store.getCredentials())?.password, 'valid-password')
+
+  // Malformed display preference types in save() are normalized so subsequent patch() succeeds.
+  await store.save({
+    ...await store.getStatus(),
+    badgeStyle: 'not-a-style' as unknown as 'color',
+    compactOnTop: 'yes' as unknown as boolean,
+    showZeroCounts: 'no' as unknown as boolean,
+    showAppBadge: 0 as unknown as boolean,
+    showTrayCounts: null as unknown as boolean,
+  })
+  const saved = await store.getStatus()
+  assert.equal(saved.badgeStyle, 'color')
+  assert.equal(saved.compactOnTop, true)
+  assert.equal(saved.showZeroCounts, false)
+  assert.equal(saved.showAppBadge, true)
+  assert.equal(saved.showTrayCounts, true)
+  const patched = await store.patch({ compactOnTop: false, badgeStyle: 'glyph' })
+  assert.equal(patched.compactOnTop, false)
+  assert.equal(patched.badgeStyle, 'glyph')
+
+  // patch() rejects invalid enum values.
+  for (const invalid of [
+    { badgeStyle: 'invalid' },
+    { theme: 'neon' },
+    { diffTheme: 'sepia' },
+    { trayClickAction: 'quit' },
+  ]) {
+    await assert.rejects(store.patch(invalid as never), /Invalid settings value/)
+  }
+})
